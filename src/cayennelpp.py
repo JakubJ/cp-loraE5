@@ -30,29 +30,36 @@ def _pack_unsigned(value):
     return value
 
 
-def encode_readings(temperature_c, voltage_v):
+def encode_readings(temperature_c, voltage_v=None):
     """Returns the Cayenne LPP payload as a hex string ready for AT+MSGHEX.
+
+    `voltage_v` may be None (e.g. RP2350 doesn't expose cpu.voltage); in that
+    case the voltage channel is omitted and the payload contains only the
+    temperature channel.
 
     Raises ValueError if either reading is out of representable range.
     """
     t_raw = _pack_signed(int(round(temperature_c * 10)))
-    v_raw = _pack_unsigned(int(round(voltage_v * 100)))
 
-    buf = bytearray(8)
-    # Channel 1: temperature
-    buf[0] = CH_TEMPERATURE
-    buf[1] = LPP_TEMPERATURE
-    buf[2] = t_raw & 0xFF
-    buf[3] = (t_raw >> 8) & 0xFF
-    # Channel 2: voltage
-    buf[4] = CH_VOLTAGE
-    buf[5] = LPP_ANALOG_INPUT
-    buf[6] = v_raw & 0xFF
-    buf[7] = (v_raw >> 8) & 0xFF
+    buf = bytearray()
+    # Channel 1: temperature (always present)
+    buf.append(CH_TEMPERATURE)
+    buf.append(LPP_TEMPERATURE)
+    buf.append(t_raw & 0xFF)
+    buf.append((t_raw >> 8) & 0xFF)
+
+    # Channel 2: voltage (skipped if unavailable)
+    if voltage_v is not None:
+        v_raw = _pack_unsigned(int(round(voltage_v * 100)))
+        buf.append(CH_VOLTAGE)
+        buf.append(LPP_ANALOG_INPUT)
+        buf.append(v_raw & 0xFF)
+        buf.append((v_raw >> 8) & 0xFF)
 
     return buf.hex().upper()
 
 
 if __name__ == "__main__":
-    # Quick sanity check when running under CP: prints the encoded payload.
-    print(encode_readings(42.5, 3.30))
+    # Quick sanity check when running under CP.
+    print(encode_readings(42.5, 3.30))      # both channels -> 8 bytes
+    print(encode_readings(42.5, None))      # temperature only -> 4 bytes

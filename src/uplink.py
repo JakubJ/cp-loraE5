@@ -8,8 +8,11 @@ run on a desktop) without instantiating UART.
 from .cayennelpp import encode_readings
 
 
-def build_payload(temperature_c, voltage_v):
-    """Encode two readings into a Cayenne LPP hex string ready for AT+MSGHEX."""
+def build_payload(temperature_c, voltage_v=None):
+    """Encode readings into a Cayenne LPP hex string ready for AT+MSGHEX.
+
+    `voltage_v=None` omits the voltage channel (RP2350 doesn't expose cpu.voltage).
+    """
     return encode_readings(temperature_c, voltage_v)
 
 

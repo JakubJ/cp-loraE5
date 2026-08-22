@@ -1,12 +1,15 @@
 """Standalone LoRaWAN sensor node — entrypoint.
 
-Reads microcontroller.cpu.temperature and microcontroller.cpu.voltage every
-LORA_UPLINK_PERIOD_SECONDS seconds (default 5 min) and uplinks them as Cayenne
-LPP over the Seeed LoRa-E5 mini to The Things Network v3 (OTAA, EU868 SF7).
+Reads microcontroller.cpu.temperature every LORA_UPLINK_PERIOD_SECONDS
+seconds (default 5 min) and uplinks it as Cayenne LPP over the Seeed LoRa-E5
+mini to The Things Network v3 (OTAA, EU868 SF7).
+
+We try to read cpu.voltage too; on RP2350 it currently returns None, so the
+voltage channel is omitted from the payload when unavailable.
 
 Wi-Fi is brought up by CircuitPython firmware from settings.toml before code.py
-runs — we don't call wifi.radio.connect() here. The Web Workflow + telnet-REPL
-are reachable from boot.
+runs — we don't call wifi.radio.connect() here. The Web Workflow + WebSocket
+REPL are reachable from boot.
 
 Resilience:
   - 30-second watchdog; fed every second inside any sleep so we can sleep for
@@ -37,7 +40,6 @@ JOIN_ATTEMPTS_PER_CYCLE = len(JOIN_BACKOFF_S)
 
 UPLINK_PORT = 1
 REGION = "EU868"        # set AT+DR=EU868 + AT+ADR=OFF for SF7-fixed duty cycle
-TX_POWER_DBM = 14       # LoRa-E5 default; raise to 20 for outdoor if needed
 
 
 def _sleep_with_watchdog(seconds, wd):
@@ -99,14 +101,14 @@ def _join_with_backoff(lora, wd):
 
 
 def _read_sensor():
-    """Read die temperature (°C) and supply voltage (V)."""
+    """Read die temperature (°C) and supply voltage (V, or None if unavailable).
+
+    RP2350 currently reports None for cpu.voltage; the Cayenne LPP encoder
+    will omit the voltage channel in that case.
+    """
     temp = microcontroller.cpu.temperature
     volts = microcontroller.cpu.voltage
-    if volts is None:
-        # Some firmwares report None briefly after boot; treat as 0 to avoid
-        # crashing the payload encoder. Cayenne LPP uint16 maxes at 655.35 V.
-        volts = 0.0
-    return float(temp), float(volts)
+    return float(temp), volts
 
 
 def main():
@@ -156,7 +158,8 @@ def main():
             try:
                 temp_c, volts = _read_sensor()
                 payload = build_payload(temp_c, volts)
-                print(f"[uplink] temp={temp_c:.1f}C vbat={volts:.2f}V -> {payload}")
+                v_text = f"{volts:.2f}V" if volts is not None else "n/a"
+                print(f"[uplink] temp={temp_c:.1f}C vbat={v_text} -> {payload}")
                 if not send_uplink(lora, payload):
                     print("[uplink] send returned False; rejoin")
                     break
