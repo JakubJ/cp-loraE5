@@ -120,17 +120,58 @@ def upload(host, password, local_path, remote_path=None):
     try:
         urllib.request.urlopen(req, timeout=10).read()
     except urllib.error.HTTPError as e:
-        if e.code == 409:
-            sys.exit(
-                f"upload blocked: HTTP 409 Conflict for {remote_path}\n"
-                f"  The Pico refused the write because USB MSC is active — the\n"
-                f"  CIRCUITPY drive is mounted on the host (typically Windows).\n"
-                f"  Eject the CIRCUITPY drive in your OS file manager and retry."
-            )
         sys.exit(f"upload failed: HTTP {e.code} {e.reason} for {remote_path}")
     except urllib.error.URLError as e:
         sys.exit(f"upload failed: {e.reason} for {remote_path}")
     print(f"  uploaded {remote_path} ({len(data):>5} bytes)")
+
+
+def mkdir(host, password, dir_path):
+    """Create a directory on the Pico (and any missing parents) via PUT to /fs/<dir>/.
+
+    The Web Workflow treats a path ending in '/' as a directory creation request
+    and walks up with mkdir_parents; it returns 201 Created or 204 No Content.
+    We treat 409 (USB MSC active) and 404 as fatal here so the failure surfaces.
+    """
+    url = f"http://{host}/fs/{dir_path}/"
+    req = urllib.request.Request(
+        url,
+        data=b"",
+        method="PUT",
+        headers={
+            "Authorization": _basic_auth_header(password),
+            "Content-Type": "application/octet-stream",
+        },
+    )
+    try:
+        r = urllib.request.urlopen(req, timeout=10)
+        print(f"  mkdir    {dir_path}/ ({r.status})")
+    except urllib.error.HTTPError as e:
+        if e.code == 409:
+            sys.exit(
+                f"mkdir blocked: USB MSC active on {dir_path}/. "
+                f"Eject the CIRCUITPY drive and retry."
+            )
+        sys.exit(f"mkdir failed: HTTP {e.code} {e.reason} for {dir_path}/")
+    except urllib.error.URLError as e:
+        sys.exit(f"mkdir failed: {e.reason} for {dir_path}/")
+
+
+def unique_parent_dirs(files):
+    """Return the set of directories we need to create, ordered shallow -> deep."""
+    seen = set()
+    out = []
+    for f in files:
+        rel = Path(f).parent
+        if rel == Path("."):
+            continue
+        parts = rel.parts
+        for i in range(1, len(parts) + 1):
+            sub = "/".join(parts[:i])
+            if sub not in seen:
+                seen.add(sub)
+                out.append(sub)
+    return out
 
 
 def main():
@@ -162,6 +203,12 @@ def main():
     if not args.no_probe:
         print(f"Probing http://{args.host}/ (with wait)...")
         wait_for_workflow(args.host, password)
+
+    parent_dirs = unique_parent_dirs(files)
+    if parent_dirs:
+        print(f"Creating {len(parent_dirs)} directory(ies):")
+        for d in parent_dirs:
+            mkdir(args.host, password, d)
 
     print(f"Deploying {len(files)} file(s) to http://{args.host}/ :")
     for f in files:
