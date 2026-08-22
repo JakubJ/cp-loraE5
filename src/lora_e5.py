@@ -23,14 +23,15 @@ class LoraE5:
     DEFAULT_BAUD = 9600
 
     def __init__(self, uart, debug=False, watchdog=None):
+        # The `watchdog` parameter is kept for backward compatibility with
+        # earlier code, but ignored: watchdog feeding is currently disabled
+        # (see code.py note about CP 10.2.1 RESET-mode bug).
         self._uart = uart
         self._debug = debug
-        self._watchdog = watchdog
         self._buf = bytearray()
 
     def _feed(self):
-        if self._watchdog is not None:
-            self._watchdog.feed()
+        pass  # no-op while watchdog is disabled
 
     # --------------------------------------------------------------- helpers
     def _readline(self, timeout):

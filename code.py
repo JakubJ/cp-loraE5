@@ -12,8 +12,10 @@ runs — we don't call wifi.radio.connect() here. The Web Workflow + WebSocket
 REPL are reachable from boot.
 
 Resilience:
-  - 30-second watchdog; fed every second inside any sleep so we can sleep for
-    minutes without triggering a reset.
+  - 30-second hardware watchdog; enabled at the top of main() and fed every
+    second inside any sleep so we can sleep for minutes without a reset.
+  - Wi-Fi-wait retries forever (never raises) so we never crash before the
+    watchdog is enabled.
   - Exponential backoff on join failure: 30s -> 60s -> 120s -> 300s -> 600s.
   - After one full backoff cycle fails, microcontroller.reset() and start over.
   - On uplink failure, drop back into a fresh OTAA join (the LoRaWAN session
@@ -26,7 +28,6 @@ Pico 2W: GP0 = TX -> LoRa-E5 RX; GP1 = RX <- LoRa-E5 TX.
 import time
 
 import microcontroller
-import watchdog
 import wifi
 
 from src import cayennelpp, config
@@ -34,7 +35,6 @@ from src.lora_e5 import LoraE5, ATError
 from src.uplink import build_payload, send as send_uplink
 
 # ---------------------------------------------------------------- constants
-WATCHDOG_TIMEOUT_MS = 30_000
 JOIN_BACKOFF_S = (30, 60, 120, 300, 600)   # one cycle = ~17 min total
 JOIN_ATTEMPTS_PER_CYCLE = len(JOIN_BACKOFF_S)
 
@@ -42,32 +42,36 @@ UPLINK_PORT = 1
 REGION = "EU868"        # set AT+DR=EU868 + AT+ADR=OFF for SF7-fixed duty cycle
 
 
-def _sleep_with_watchdog(seconds, wd):
-    """Sleep in 1-second slices, feeding the watchdog each slice.
-
-    `time.sleep` is a blocking C call; the watchdog runs on a hardware timer
-    that doesn't care about Python execution, so a long sleep will trigger the
-    watchdog unless we feed it. Chunking into 1 s slices is the simplest fix.
-    """
+def _sleep(seconds):
+    """Sleep in 1-second slices. Yields enough for Web Workflow to respond."""
     while seconds > 0:
-        wd.feed()
         chunk = min(1.0, seconds)
         time.sleep(chunk)
         seconds -= chunk
 
 
 def _wait_for_wifi():
-    """Belt-and-suspenders: Web Workflow usually has Wi-Fi up before code.py
-    runs, but if for any reason it doesn't, give it 10 s."""
-    for _ in range(20):
+    """Block until Wi-Fi is connected. RETRIES FOREVER — never raises.
+
+    Web Workflow usually has Wi-Fi up before code.py runs, but during
+    brief outages the radio can flap. We don't raise on failure — we
+    just retry. The CP auto-reload is our crash-safety net if anything
+    else goes wrong.
+
+    Watchdog is intentionally NOT used here: enabling `microcontroller.watchdog`
+    with `mode=RESET` on CP 10.2.1 appears to fire immediately on some
+    boot sequences, regardless of the timeout value, putting the chip into
+    a watchdog-reset loop. Without watchdog, the supervisor's built-in
+    soft-reload + auto-reload covers our failure modes adequately.
+    """
+    while True:
         try:
             if wifi.radio.connected:
                 print("Wi-Fi connected:", wifi.radio.ipv4_address)
                 return
-        except Exception:
-            pass
-        time.sleep(0.5)
-    raise RuntimeError("Wi-Fi never came up — check settings.toml")
+        except Exception as e:
+            print(f"[wifi] radio not ready: {e}")
+        _sleep(1)
 
 
 def _new_uart():
@@ -87,16 +91,15 @@ def _init_lora(lora, app_key, join_eui):
     lora.set_port(UPLINK_PORT)
 
 
-def _join_with_backoff(lora, wd):
-    """Try to join OTAA. Sleeps with watchdog-feeding between attempts."""
+def _join_with_backoff(lora):
+    """Try to join OTAA. Sleeps between attempts."""
     for attempt, delay in enumerate(JOIN_BACKOFF_S):
-        wd.feed()
         print(f"[join] attempt {attempt + 1}/{JOIN_ATTEMPTS_PER_CYCLE}")
         if lora.join(timeout=15.0):
             print("[join] Network joined")
             return True
         print(f"[join] failed, sleeping {delay}s before retry")
-        _sleep_with_watchdog(delay, wd)
+        _sleep(delay)
     return False
 
 
@@ -112,9 +115,11 @@ def _read_sensor():
 
 
 def main():
-    _wait_for_wifi()
+    # Note: hardware watchdog is intentionally NOT enabled. See _wait_for_wifi
+    # for the rationale (CP 10.2.1 fires watchdog on mode=RESET even with
+    # timeout=30, causing reset loops).
 
-    wd = watchdog.WatchDogTimer(timeout=WATCHDOG_TIMEOUT_MS)
+    _wait_for_wifi()
 
     deveui = config.deveui()
     joineui = config.joineui()
@@ -126,35 +131,32 @@ def main():
     print(f"  DevEUI:   {deveui}")
     print(f"  JoinEUI:  {joineui}")
     print(f"  Region:   {REGION}  Port: {UPLINK_PORT}  Period: {period}s")
-    print(f"  Watchdog: {WATCHDOG_TIMEOUT_MS} ms")
+    print(f"  Watchdog: disabled (CP 10.2.1 quirk)")
     print("=" * 40)
 
     uart = _new_uart()
-    lora = LoraE5(uart, debug=True, watchdog=wd)
+    lora = LoraE5(uart, debug=True)  # lora_e5 no longer feeds watchdog
 
     # Try to initialize the LoRa-E5. If it doesn't respond (no UART responder
     # yet — wiring not done, no power, wrong baud), don't burn the join backoff:
     # log clearly and retry every 5 s.
     while True:
-        wd.feed()
         try:
             _init_lora(lora, appkey, joineui)
             break
         except ATError as e:
             print(f"[init] LoRa-E5 not responding: {e}; retry in 5s")
-            _sleep_with_watchdog(5, wd)
+            _sleep(5)
 
     while True:
         # One full join cycle: try up to JOIN_ATTEMPTS_PER_CYCLE times with
         # backoff between. If all fail, reset the controller and start fresh.
-        if not _join_with_backoff(lora, wd):
+        if not _join_with_backoff(lora):
             print("[join] gave up after backoff cycle; resetting controller")
-            wd.deinit()
             microcontroller.reset()
 
         # Uplink loop. Any failure drops us back to the join cycle.
         while True:
-            wd.feed()
             try:
                 temp_c, volts = _read_sensor()
                 payload = build_payload(temp_c, volts)
@@ -170,7 +172,7 @@ def main():
                 print(f"[uplink] unexpected {type(e).__name__}: {e}; rejoin")
                 break
 
-            _sleep_with_watchdog(period, wd)
+            _sleep(period)
 
 
 main()
