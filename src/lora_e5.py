@@ -22,10 +22,15 @@ class LoraE5:
     # Seeed LoRa-E5 default AT-mode UART parameters
     DEFAULT_BAUD = 9600
 
-    def __init__(self, uart, debug=False):
+    def __init__(self, uart, debug=False, watchdog=None):
         self._uart = uart
         self._debug = debug
+        self._watchdog = watchdog
         self._buf = bytearray()
+
+    def _feed(self):
+        if self._watchdog is not None:
+            self._watchdog.feed()
 
     # --------------------------------------------------------------- helpers
     def _readline(self, timeout):
@@ -61,6 +66,7 @@ class LoraE5:
         or `+ERR`/timeout. Returns the list of response lines on success."""
         last_err = None
         for attempt in range(retries):
+            self._feed()
             self._drain(0.05)
             self._uart.write((cmd + "\r\n").encode("ascii"))
             lines = []
@@ -147,10 +153,12 @@ class LoraE5:
 
     def join(self, timeout=15.0):
         """OTAA join. Streams progress to stdout. Returns True on success."""
+        self._feed()
         self._uart.write(b"AT+JOIN\r\n")
         deadline = time.monotonic() + timeout
         self._buf = bytearray()
         while time.monotonic() < deadline:
+            self._feed()
             line = self._readline(timeout=2.0)
             if line is None:
                 continue
@@ -167,15 +175,18 @@ class LoraE5:
 
     def send_hex(self, hex_payload, port=None, confirmed=False, timeout=15.0):
         """Send `hex_payload`. Returns True on Done, False on RX timeout / +CMSGERR."""
+        self._feed()
         if port is not None:
             self.set_port(port)
         if len(hex_payload) % 2 != 0:
             raise ValueError("hex payload must have even length")
         cmd = "AT+CMSGHEX" if confirmed else "AT+MSGHEX"
+        self._feed()
         self._uart.write(f'{cmd}="{hex_payload}"\r\n'.encode("ascii"))
         deadline = time.monotonic() + timeout
         self._buf = bytearray()
         while time.monotonic() < deadline:
+            self._feed()
             line = self._readline(timeout=2.0)
             if line is None:
                 continue

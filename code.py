@@ -128,7 +128,7 @@ def main():
     print("=" * 40)
 
     uart = _new_uart()
-    lora = LoraE5(uart, debug=True)
+    lora = LoraE5(uart, debug=True, watchdog=wd)
 
     # Try to initialize the LoRa-E5. If it doesn't respond (no UART responder
     # yet — wiring not done, no power, wrong baud), don't burn the join backoff:

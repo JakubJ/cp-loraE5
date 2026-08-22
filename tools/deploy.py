@@ -74,6 +74,29 @@ def probe(host, password, timeout=4):
         sys.exit(f"cannot reach {host}: {e.reason}")
 
 
+def wait_for_workflow(host, password, attempts=20, gap=2.0):
+    """Poll the workflow until it responds (for Picos that are watchdog-rebooting).
+
+    Returns silently on first 200; sys.exits on persistent auth failure or unreachable.
+    """
+    import time as _time
+    auth = _basic_auth_header(password)
+    url = f"http://{host}/"
+    for i in range(1, attempts + 1):
+        try:
+            req = urllib.request.Request(url, headers={"Authorization": auth})
+            urllib.request.urlopen(req, timeout=3).read(64)
+            print(f"  workflow up after {i} attempt(s)")
+            return
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                sys.exit(f"auth failed at {url}: HTTP {e.code} — check password")
+        except (urllib.error.URLError, TimeoutError, OSError):
+            pass
+        _time.sleep(gap)
+    sys.exit(f"workflow never came up at {host} after {attempts} attempts")
+
+
 def upload(host, password, local_path, remote_path=None):
     """PUT a file to /fs/<remote_path>. Uses PUT (Web Workflow's accepted write verb).
 
@@ -137,8 +160,8 @@ def main():
     password = args.password or read_password(args.host)
 
     if not args.no_probe:
-        print(f"Probing http://{args.host}/ ...")
-        probe(args.host, password)
+        print(f"Probing http://{args.host}/ (with wait)...")
+        wait_for_workflow(args.host, password)
 
     print(f"Deploying {len(files)} file(s) to http://{args.host}/ :")
     for f in files:
