@@ -12,10 +12,13 @@ runs — we don't call wifi.radio.connect() here. The Web Workflow + WebSocket
 REPL are reachable from boot.
 
 Resilience:
-  - 30-second hardware watchdog; enabled at the top of main() and fed every
-    second inside any sleep so we can sleep for minutes without a reset.
-  - Wi-Fi-wait retries forever (never raises) so we never crash before the
-    watchdog is enabled.
+  - No hardware watchdog. On CircuitPython 10.2.1, microcontroller.watchdog
+    with mode=RESET can fire immediately during some boot sequences regardless
+    of the configured timeout, producing a reset loop. The supervisor's
+    built-in soft-reload and auto-reload cover our failure modes instead.
+    Do not re-enable without testing on hardware.
+  - Wi-Fi-wait retries forever (never raises) rather than crashing on a brief
+    radio flap.
   - Exponential backoff on join failure: 30s -> 60s -> 120s -> 300s -> 600s.
   - After one full backoff cycle fails, microcontroller.reset() and start over.
   - On uplink failure, drop back into a fresh OTAA join (the LoRaWAN session
@@ -60,12 +63,6 @@ def _wait_for_wifi():
     brief outages the radio can flap. We don't raise on failure — we
     just retry. The CP auto-reload is our crash-safety net if anything
     else goes wrong.
-
-    Watchdog is intentionally NOT used here: enabling `microcontroller.watchdog`
-    with `mode=RESET` on CP 10.2.1 appears to fire immediately on some
-    boot sequences, regardless of the timeout value, putting the chip into
-    a watchdog-reset loop. Without watchdog, the supervisor's built-in
-    soft-reload + auto-reload covers our failure modes adequately.
     """
     while True:
         try:
@@ -138,10 +135,6 @@ def _read_sensor():
 
 
 def main():
-    # Note: hardware watchdog is intentionally NOT enabled. See _wait_for_wifi
-    # for the rationale (CP 10.2.1 fires watchdog on mode=RESET even with
-    # timeout=30, causing reset loops).
-
     _wait_for_wifi()
 
     deveui = config.deveui()
@@ -154,11 +147,11 @@ def main():
     print(f"  DevEUI:   {deveui}")
     print(f"  JoinEUI:  {joineui}")
     print(f"  Region:   {REGION}  DR: {DATA_RATE}  Port: {UPLINK_PORT}  Period: {period}s")
-    print(f"  Watchdog: disabled (CP 10.2.1 quirk)")
+    print("  Watchdog: disabled (see module docstring)")
     print("=" * 40)
 
     uart = _new_uart()
-    lora = LoraE5(uart, debug=True)  # lora_e5 no longer feeds watchdog
+    lora = LoraE5(uart, debug=True)
 
     # Try to initialize the LoRa-E5. If it doesn't respond (no UART responder
     # yet — wiring not done, no power, wrong baud), don't burn the join backoff:
