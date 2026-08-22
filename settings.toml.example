@@ -1,0 +1,24 @@
+# Copy to settings.toml on the CIRCUITPY drive and fill in real values.
+# settings.toml is gitignored — NEVER commit your real secrets.
+#
+# After editing settings.toml you must HARD-RESET the Pico (power-cycle);
+# soft reload silently ignores changes.
+
+# --- Wi-Fi (used by the built-in Adafruit Web Workflow) ---
+CIRCUITPY_WIFI_SSID = "your-wifi-ssid"
+CIRCUITPY_WIFI_PASSWORD = "your-wifi-password"
+
+# --- Web Workflow editor (HTTP Basic Auth) ---
+# Pick a strong password. This protects file uploads over HTTP, so LAN-only.
+CIRCUITPY_WEB_API_PASSWORD = "pick-a-strong-password"
+
+# --- LoRaWAN OTAA (must match TTN v3 console exactly) ---
+# 16-hex-char (8-byte) DevEUI, read from the LoRa-E5 with AT+ID=DevEui.
+LORA_DEVEUI = "0011223344556677"
+
+# 16-hex-char JoinEUI (formerly AppEUI). All-zeros is accepted on TTN v3.
+LORA_JOINEUI = "0000000000000000"
+
+# 32-hex-char (16-byte) AppKey. Generate randomly, paste into TTN and into
+# this file. AT+KEY=APPKEY,"<this-value>" is sent to the LoRa-E5 at boot.
+LORA_APPKEY = "00112233445566778899AABBCCDDEEFF"

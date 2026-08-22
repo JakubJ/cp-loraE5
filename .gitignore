@@ -1,0 +1,34 @@
+# Secrets — NEVER commit the real settings.toml (Wi-Fi creds + LoRaWAN AppKey).
+settings.toml
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.env
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*~
+
+# Pico / build artifacts
+*.uf2
+*.elf
+*.bin
+build/
+
+# CircuitPython-on-device noise if you ever mount CIRCUITPY here
+.fseventsd/
+.Spotlight-V100/
+.Trashes/
+
+# Claude Code local settings (project-local only)
+.claude/

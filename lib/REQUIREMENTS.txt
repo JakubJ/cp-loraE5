@@ -1,0 +1,6 @@
+# This project currently has zero user-space CircuitPython libraries.
+# `lib/` is checked in but empty; see scripts/bootstrap.sh for re-fetching
+# the bundle zip when future libraries are needed.
+#
+# Pinned bundle: see https://circuitpython.org/bundles for the latest URL
+# matching CircuitPython 10.x.
