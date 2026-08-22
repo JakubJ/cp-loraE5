@@ -129,7 +129,18 @@ def main():
 
     uart = _new_uart()
     lora = LoraE5(uart, debug=True)
-    _init_lora(lora, appkey, joineui)
+
+    # Try to initialize the LoRa-E5. If it doesn't respond (no UART responder
+    # yet — wiring not done, no power, wrong baud), don't burn the join backoff:
+    # log clearly and retry every 5 s.
+    while True:
+        wd.feed()
+        try:
+            _init_lora(lora, appkey, joineui)
+            break
+        except ATError as e:
+            print(f"[init] LoRa-E5 not responding: {e}; retry in 5s")
+            _sleep_with_watchdog(5, wd)
 
     while True:
         # One full join cycle: try up to JOIN_ATTEMPTS_PER_CYCLE times with

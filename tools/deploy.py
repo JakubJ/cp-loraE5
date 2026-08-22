@@ -31,9 +31,17 @@ DEFAULT_FILES = ["code.py", "boot.py"] + sorted(
     str(p.relative_to(ROOT)) for p in (ROOT / "src").glob("*.py")
 )
 
-# Web Workflow accepts any non-empty username with the correct password.
-# "picoweb" is the conventional choice used by Adafruit's examples.
-AUTH_USER = "picoweb"
+# CircuitPython Web Workflow auth is quirky (see web_workflow.c around line 363):
+#   1. At boot the firmware base64-encodes ":" + password into _api_password.
+#   2. The Authorization header is compared verbatim to that base64 string.
+# So we must send:  Authorization: Basic base64(":" + password)
+# The "username" portion is therefore empty (the colon is the literal first byte).
+AUTH_PREFIX = b":"
+
+
+def _basic_auth_header(password):
+    raw = AUTH_PREFIX + password.encode("utf-8")
+    return "Basic " + base64.b64encode(raw).decode("ascii")
 
 
 def read_password(host):
@@ -53,9 +61,8 @@ def read_password(host):
 def probe(host, password, timeout=4):
     """Verify the workflow is reachable with this password. Exits on failure."""
     url = f"http://{host}/"
-    auth = base64.b64encode(f"{AUTH_USER}:{password}".encode()).decode()
     req = urllib.request.Request(
-        url, headers={"Authorization": f"Basic {auth}"}
+        url, headers={"Authorization": _basic_auth_header(password)}
     )
     try:
         urllib.request.urlopen(req, timeout=timeout).read(256)
@@ -68,22 +75,35 @@ def probe(host, password, timeout=4):
 
 
 def upload(host, password, local_path, remote_path=None):
-    remote_path = remote_path or str(local_path).replace(os.sep, "/")
+    """PUT a file to /fs/<remote_path>. Uses PUT (Web Workflow's accepted write verb).
+
+    `local_path` is the absolute path on the host filesystem; we strip it down to
+    a path relative to ROOT so the URL is /fs/<repo-relative>, not /fs/<absolute>.
+    The Pico's /fs/ paths must be relative to the CIRCUITPY root.
+    """
+    if remote_path is None:
+        remote_path = str(local_path.relative_to(ROOT)).replace(os.sep, "/")
     url = f"http://{host}/fs/{remote_path}"
     data = local_path.read_bytes()
-    auth = base64.b64encode(f"{AUTH_USER}:{password}".encode()).decode()
     req = urllib.request.Request(
         url,
         data=data,
-        method="POST",
+        method="PUT",  # Web Workflow allows GET, OPTIONS, PUT, DELETE, MOVE — not POST
         headers={
-            "Authorization": f"Basic {auth}",
+            "Authorization": _basic_auth_header(password),
             "Content-Type": "application/octet-stream",
         },
     )
     try:
         urllib.request.urlopen(req, timeout=10).read()
     except urllib.error.HTTPError as e:
+        if e.code == 409:
+            sys.exit(
+                f"upload blocked: HTTP 409 Conflict for {remote_path}\n"
+                f"  The Pico refused the write because USB MSC is active — the\n"
+                f"  CIRCUITPY drive is mounted on the host (typically Windows).\n"
+                f"  Eject the CIRCUITPY drive in your OS file manager and retry."
+            )
         sys.exit(f"upload failed: HTTP {e.code} {e.reason} for {remote_path}")
     except urllib.error.URLError as e:
         sys.exit(f"upload failed: {e.reason} for {remote_path}")
