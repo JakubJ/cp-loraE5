@@ -1,31 +1,47 @@
 # cp-loraE5 — Pico 2W + LoRa-E5 mini → The Things Network
 
 Standalone LoRaWAN sensor node. A **Raspberry Pi Pico 2W** (CircuitPython 10.x)
-reads its own die temperature and supply voltage every five minutes and
-uplinks them over a **Seeed LoRa-E5 mini** on UART to **The Things Network v3**
-(Cayenne LPP payload).
+reads its own die temperature every five minutes and uplinks it over a **Seeed
+LoRa-E5 mini** on UART to **The Things Network v3** (Cayenne LPP payload). It
+also attempts a supply-voltage reading, but `cpu.voltage` returns `None` on
+RP2350, so that channel is currently omitted from the payload.
 
 Development is **Wi-Fi only**: edit code locally, push to the Pico over the
 built-in Adafruit Web Workflow, watch the REPL over the same workflow's
-WebSocket. No USB after the one-time UF2 flash.
+WebSocket. No USB *data* connection after the one-time UF2 flash — the cable
+stays plugged in, but only as the 5 V supply for both boards.
 
 ## Hardware
 
 - Raspberry Pi **Pico 2W** (RP2350, Wi-Fi)
 - Seeed **LoRa-E5 mini** (LoRaWAN 1.0.2, EU868)
-- 4 jumper wires, USB cable (one-time use)
+- 4 jumper wires
+- USB cable + 5 V supply — stays connected, powering both boards
 
 ### Wiring (Pico 2W ↔ LoRa-E5 mini)
 
-| Pico 2W pin | → | LoRa-E5 mini |
-|---|---|---|
-| `GP0` (UART0 TX) | → | `RX` |
-| `GP1` (UART0 RX) | → | `TX` |
-| `GND` | → | `GND` |
-| `3V3(OUT)` | → | `VCC` |
+One USB cable, into the **Pico 2W**. The Pico passes the raw 5 V USB rail out
+on `VBUS`; each board then runs its own regulator for its own 3.3 V demand.
 
-Both sides are 3.3 V — **no level shifter**. Cross TX↔RX. The E5 has no EN pin
-to drive; UART is live at reset.
+| Pico 2W pin | Physical | → | LoRa-E5 mini |
+|---|---|---|---|
+| `VBUS` (5 V from USB) | 40 | → | `5V` / `VIN` (regulator input) |
+| `GND` | 38 | → | `GND` |
+| `GP0` (UART0 TX) | 1 | → | `RX` |
+| `GP1` (UART0 RX) | 2 | ← | `TX` |
+
+Both sides are 3.3 V logic — **no level shifter**. Cross TX↔RX. The E5 has no
+EN pin to drive; UART is live at reset.
+
+> **Check the E5 supply pin with a meter before applying 5 V.** The board breaks
+> out both a regulator input and the module's 3.3 V rail; 5 V into the latter
+> destroys the STM32WLE5. Procedure in [`docs/pinout.md`](docs/pinout.md).
+
+**Do not plug both USB ports at once.** The E5's USB-C runs through a
+USB-to-UART bridge on the same pins the Pico drives, so a second cable both ties
+two 5 V rails together and puts a competing driver on the UART. The Pico's port
+is also the BOOTSEL and safe-mode recovery path, which is why the cable goes
+there.
 
 Full pin map: [`docs/pinout.md`](docs/pinout.md).
 
