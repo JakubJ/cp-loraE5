@@ -1,0 +1,193 @@
+"""Thin Seeed LoRa-E5 AT command driver for CircuitPython.
+
+Designed for OTAA on EU868 with ADR off and SF7 fixed. Handles echo
+suppression (ATE0), unsolicited +JOIN:/+CMSGHEX: events, timeouts, retries.
+
+Reference: LoRa-E5 AT Command Specification V1.1
+https://files.seeedstudio.com/products/SenseCAP/LoRa-E5%20mini%20module/LoRa-E5%20AT%20Command%20Specification_V1.1%20.pdf
+"""
+
+import time
+
+import busio
+
+
+class ATError(Exception):
+    """AT command failed (no OK within timeout, or ERR response)."""
+
+
+class LoraE5:
+    """Line-oriented AT command interface to the Seeed LoRa-E5 mini."""
+
+    # Seeed LoRa-E5 default AT-mode UART parameters
+    DEFAULT_BAUD = 9600
+
+    def __init__(self, uart, debug=False):
+        self._uart = uart
+        self._debug = debug
+        self._buf = bytearray()
+
+    # --------------------------------------------------------------- helpers
+    def _readline(self, timeout):
+        """Read one CRLF-terminated line. Returns bytes (possibly empty) or None on timeout."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            # Read 1 byte with the remaining timeout. busio.UART.read(n) returns
+            # up to n bytes (None if nothing available within its own internal wait).
+            chunk = self._uart.read(1)
+            if chunk is None:
+                continue
+            if chunk == b"\n":
+                line = bytes(self._buf).strip()
+                self._buf = bytearray()
+                return line
+            if chunk not in (b"\r",):
+                self._buf.extend(chunk)
+        # Timeout: return whatever we accumulated (possibly empty)
+        line = bytes(self._buf).strip()
+        self._buf = bytearray()
+        return line if line else None
+
+    def _drain(self, timeout=0.05):
+        """Discard any pending bytes (used between commands)."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            n = self._uart.read(64)
+            if not n:
+                break
+
+    def _send_cmd(self, cmd, expect=("OK",), timeout=2.0, retries=3):
+        """Send `cmd` (str) + CRLF; collect response lines until one matches `expect`
+        or `+ERR`/timeout. Returns the list of response lines on success."""
+        last_err = None
+        for attempt in range(retries):
+            self._drain(0.05)
+            self._uart.write((cmd + "\r\n").encode("ascii"))
+            lines = []
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                line = self._readline(timeout=min(0.5, deadline - time.monotonic()))
+                if line is None:
+                    break
+                text = line.decode("utf-8", errors="replace").strip()
+                if self._debug:
+                    print("<<", text)
+                if not text:
+                    continue
+                lines.append(text)
+                if text == cmd.strip():
+                    # echo of the command itself
+                    continue
+                if text.startswith("+ERR"):
+                    last_err = text
+                    break
+                for ex in expect:
+                    if text.startswith(ex):
+                        return lines
+            if self._debug:
+                print(f"-- retry {attempt + 1}/{retries} for {cmd!r}")
+        if last_err:
+            raise ATError(f"{cmd} returned {last_err}")
+        raise ATError(f"timeout waiting for {expect} after {retries} retries on {cmd!r}")
+
+    # --------------------------------------------------------------- commands
+    def init(self):
+        """Send ATE0 (echo off) and AT (ping). Safe to call repeatedly."""
+        try:
+            self._send_cmd("ATE0", timeout=1.0, retries=2)
+        except ATError:
+            # some firmware revisions ACK ATE0 differently; we move on
+            pass
+        self._send_cmd("AT")  # ping
+
+    def reset(self, settle_s=3.0):
+        """Soft-reset the E5. Wait `settle_s` for it to come back."""
+        try:
+            self._uart.write(b"AT+RESET\r\n")
+        except OSError:
+            pass
+        time.sleep(settle_s)
+        self._drain(0.5)
+
+    def get_dev_eui(self):
+        """Returns the 16-hex-char DevEUI. Tolerates spaced or unspaced formats."""
+        for line in self._send_cmd("AT+ID=DevEui", timeout=2.0):
+            if line.startswith("+ID:"):
+                raw = line.split(",", 1)[-1].strip().replace(" ", "")
+                if len(raw) != 16 or any(c not in "0123456789abcdefABCDEF" for c in raw):
+                    raise ATError(f"unexpected DevEui format: {line!r}")
+                return raw.upper()
+        raise ATError("DevEui not returned")
+
+    def set_join_eui(self, join_eui_hex):
+        """Set JoinEUI / AppEUI (16 hex chars = 8 bytes)."""
+        if len(join_eui_hex) != 16:
+            raise ValueError("JoinEui must be 16 hex chars")
+        self._send_cmd(f'AT+ID=AppEui,"{join_eui_hex.upper()}"')
+
+    def set_app_key(self, app_key_hex):
+        """Set the OTAA AppKey (32 hex chars = 16 bytes)."""
+        if len(app_key_hex) != 32:
+            raise ValueError("AppKey must be 32 hex chars")
+        self._send_cmd(f'AT+KEY=APPKEY,"{app_key_hex.upper()}"')
+
+    def set_mode_otaa(self):
+        self._send_cmd("AT+MODE=LWOTAA")
+
+    def set_region(self, region="EU868"):
+        self._send_cmd(f"AT+DR={region}")
+
+    def set_adr(self, on=False):
+        self._send_cmd(f"AT+ADR={'ON' if on else 'OFF'}")
+
+    def set_port(self, port):
+        if not 1 <= port <= 255:
+            raise ValueError("port must be 1..255")
+        self._send_cmd(f"AT+PORT={port}")
+
+    def join(self, timeout=15.0):
+        """OTAA join. Streams progress to stdout. Returns True on success."""
+        self._uart.write(b"AT+JOIN\r\n")
+        deadline = time.monotonic() + timeout
+        self._buf = bytearray()
+        while time.monotonic() < deadline:
+            line = self._readline(timeout=2.0)
+            if line is None:
+                continue
+            text = line.decode("utf-8", errors="replace").strip()
+            if not text:
+                continue
+            if self._debug or not text.startswith("+JOIN:"):
+                print("<<", text)
+            if "Network joined" in text:
+                return True
+            if "Join failed" in text or "+ERR" in text:
+                return False
+        return False
+
+    def send_hex(self, hex_payload, port=None, confirmed=False, timeout=15.0):
+        """Send `hex_payload`. Returns True on Done, False on RX timeout / +CMSGERR."""
+        if port is not None:
+            self.set_port(port)
+        if len(hex_payload) % 2 != 0:
+            raise ValueError("hex payload must have even length")
+        cmd = "AT+CMSGHEX" if confirmed else "AT+MSGHEX"
+        self._uart.write(f'{cmd}="{hex_payload}"\r\n'.encode("ascii"))
+        deadline = time.monotonic() + timeout
+        self._buf = bytearray()
+        while time.monotonic() < deadline:
+            line = self._readline(timeout=2.0)
+            if line is None:
+                continue
+            text = line.decode("utf-8", errors="replace").strip()
+            if not text:
+                continue
+            if self._debug or "Done" not in text:
+                print("<<", text)
+            if "Done" in text:
+                return True
+            if "+CMSGERR" in text or "RX timeout" in text:
+                return False
+            if "+ERR" in text:
+                raise ATError(f"{cmd} failed: {text}")
+        return False

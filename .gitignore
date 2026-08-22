@@ -12,6 +12,8 @@ venv/
 # OS
 .DS_Store
 Thumbs.db
+# Windows NTFS Alternate Data Streams (Zone.Identifier etc.)
+*Zone.Identifier
 
 # Editors
 .vscode/

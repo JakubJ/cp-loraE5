@@ -21,4 +21,4 @@ The deploy script:
 2. POSTs each file to `http://<host>/fs/<path>` with HTTP Basic Auth.
 3. The Pico auto-reloads `code.py` after ~3 s.
 
-No external dependencies beyond `requests` (already on the system).
+No external dependencies — uses Python's stdlib `urllib.request` and `getpass`.
