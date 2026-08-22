@@ -138,27 +138,35 @@ lib/                 # CircuitPython libraries — currently empty
 |---|---|
 | Band | EU868 (`AT+DR=EU868`) |
 | ADR | off (`AT+ADR=OFF`) |
-| Data rate | **not explicitly pinned — see note below** |
+| Data rate | DR5 = SF7BW125 (`AT+DR=5`) |
 | Period | 5 min |
 | Payload | 4 bytes Cayenne LPP (temperature only; 8 with voltage) |
-| Airtime / uplink | ~0.06 s **at SF7** |
-| **Airtime / day** | **~17 s** at SF7 (TTN fair-use cap = 30 s/24 h ✓) |
+| Airtime / uplink | ~0.06 s |
+| **Airtime / day** | **~17 s** (TTN fair-use cap = 30 s/24 h ✓) |
 
 **Do not** lift ADR or shorten the period without re-checking airtime. SF12
 at 5 min would burn ~432 s/day — 14× over the cap.
 
-> **Unverified: the data rate may not actually be pinned to SF7.**
-> On the LoRa-E5, `AT+DR` is overloaded: `AT+DR=EU868` selects the *band*,
-> while `AT+DR=5` selects the *data rate* (DR5 = SF7BW125). `code.py` sends
-> only `AT+DR=EU868` and `AT+ADR=OFF` — it never sends `AT+DR=5`. With ADR
-> off and no explicit DR, the module falls back to its own default data rate,
-> which is not guaranteed to be SF7. The airtime figures above assume SF7, so
-> they are only valid if that assumption holds.
->
-> This could not be checked while the E5 was unwired. Once it is connected,
-> query the module with `AT+DR` and confirm the reported DR before trusting
-> the budget; if it is not DR5, add an explicit `AT+DR=5` after the band is
-> set.
+`AT+DR` is overloaded on the LoRa-E5: `AT+DR=EU868` selects the **band**,
+`AT+DR=5` selects the **data rate**. `code.py` sends both, in that order and
+after `AT+ADR=OFF`, because selecting a band resets the data rate to the band
+default and ADR would let the network move it again.
+
+At boot the module is queried with a bare `AT+DR` and the result is logged:
+
+```
+[init] data rate confirmed: DR5
+```
+
+A mismatch prints a `WARNING` instead, so an unexpected spreading factor shows
+up in the REPL rather than silently burning airtime. The check is non-fatal —
+a firmware that answers in an unexpected shape will not stop the node joining.
+
+> **Still unconfirmed on hardware.** The `AT+DR=5` command and the read-back
+> were written against the AT command spec but have never run against a real
+> module, because the E5 was not yet wired. Watch that line on first boot: if
+> it warns, or the reported value is not DR5/SF7, the airtime figures above do
+> not hold.
 
 ## Gotchas
 

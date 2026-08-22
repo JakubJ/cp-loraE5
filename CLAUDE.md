@@ -119,11 +119,18 @@ against TTN's 30 s/24 h fair-use cap — **assuming SF7**.
 letting the spreading factor drift up blows the budget (SF12 at 5 min is ~14×
 over). Re-check airtime before touching `REGION`, `set_adr`, or the period.
 
-**Caveat, unverified on hardware:** `AT+DR` is overloaded on the LoRa-E5 —
-`AT+DR=EU868` sets the *band*, `AT+DR=5` sets the *data rate*. `code.py` sends
-only the former, so the SF7 assumption behind the airtime figures is not
-actually enforced. Confirm with a bare `AT+DR` query once the module is wired;
-if it does not report DR5, add an explicit `AT+DR=5` after `set_region()`.
+`AT+DR` is overloaded on the LoRa-E5 — `AT+DR=EU868` sets the *band*,
+`AT+DR=5` sets the *data rate*. `_init_lora` sends both, in the order
+`set_region()` -> `set_adr(False)` -> `set_data_rate(5)`; that order is
+required, because selecting a band resets the DR to the band default and ADR
+lets the network move it again. It then reads the value back with
+`get_data_rate()` and logs a WARNING on mismatch.
+
+**Unverified on hardware:** the `AT+DR=5` write and the read-back were written
+from the AT spec and have never run against a real module. `get_data_rate()`
+returns `None` rather than raising on an unexpected response, so a format
+surprise degrades to a warning instead of blocking the join — but if the first
+real boot warns, treat the airtime budget as invalid until it is sorted.
 
 ## LoRa-E5 driver notes
 
@@ -133,6 +140,8 @@ if it does not report DR5, add an explicit `AT+DR=5` after `set_region()`.
   line, and retries 3× before raising `ATError`.
 - `join()` and `send_hex()` bypass `_send_cmd` because they wait on unsolicited
   `+JOIN:` / `Done` / `+CMSGERR` events rather than a plain `OK`.
+- `set_region()` and `set_data_rate()` both emit `AT+DR`; the argument type is
+  what distinguishes them. Never "simplify" them into one call.
 - The Cayenne LPP voltage channel (ch 2) is **omitted** when
   `microcontroller.cpu.voltage` is `None`, which is the current RP2350 case —
   payloads are 4 bytes, not 8. Keep both paths working.

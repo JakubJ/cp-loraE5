@@ -142,7 +142,39 @@ class LoraE5:
         self._send_cmd("AT+MODE=LWOTAA")
 
     def set_region(self, region="EU868"):
+        """Select the band. NOTE: AT+DR is overloaded — `AT+DR=EU868` sets the
+        BAND, while `AT+DR=5` sets the DATA RATE. See set_data_rate()."""
         self._send_cmd(f"AT+DR={region}")
+
+    def set_data_rate(self, dr):
+        """Pin the data rate. EU868: DR0=SF12 ... DR5=SF7BW125.
+
+        Call this AFTER set_region() and set_adr(False): selecting a band
+        resets the data rate to that band's default, and with ADR enabled the
+        network is free to move it again.
+        """
+        if not 0 <= dr <= 15:
+            raise ValueError("data rate must be 0..15")
+        self._send_cmd(f"AT+DR={dr}")
+
+    def get_data_rate(self):
+        """Return the module's reported data rate as text, or None.
+
+        The E5 answers `AT+DR` with something like `+DR: DR5`; some firmware
+        revisions append the spreading factor and bandwidth. We return whatever
+        follows the colon rather than parsing a fixed shape, and return None
+        instead of raising — this is a diagnostic, and an unexpected response
+        format must not stop the node from joining.
+        """
+        try:
+            lines = self._send_cmd("AT+DR", expect=("+DR",), timeout=2.0, retries=2)
+        except ATError:
+            return None
+        for line in lines:
+            if line.startswith("+DR"):
+                _, _, rest = line.partition(":")
+                return rest.strip() or line.strip()
+        return None
 
     def set_adr(self, on=False):
         self._send_cmd(f"AT+ADR={'ON' if on else 'OFF'}")

@@ -39,7 +39,10 @@ JOIN_BACKOFF_S = (30, 60, 120, 300, 600)   # one cycle = ~17 min total
 JOIN_ATTEMPTS_PER_CYCLE = len(JOIN_BACKOFF_S)
 
 UPLINK_PORT = 1
-REGION = "EU868"        # set AT+DR=EU868 + AT+ADR=OFF for SF7-fixed duty cycle
+REGION = "EU868"        # AT+DR=<band> — selects the band, NOT the data rate
+DATA_RATE = 5           # AT+DR=<n> — EU868 DR5 = SF7BW125; the airtime
+                        # budget in README.md assumes this. Do not raise the
+                        # spreading factor without recomputing airtime.
 
 
 def _sleep(seconds):
@@ -81,14 +84,34 @@ def _new_uart():
 
 
 def _init_lora(lora, app_key, join_eui):
-    """Configure the E5 for OTAA on EU868 SF7 and persist the keys."""
-    lora.init()                  # ATE0 + AT ping
-    lora.set_region(REGION)
-    lora.set_adr(False)          # pin to SF7 for predictable duty cycle
+    """Configure the E5 for OTAA on EU868 at a fixed data rate, persist keys.
+
+    Order matters: selecting a band resets the data rate to that band's
+    default, and ADR lets the network move it again — so the explicit
+    AT+DR=<n> has to come after both.
+    """
+    lora.init()                    # ATE0 + AT ping
+    lora.set_region(REGION)        # AT+DR=EU868  -> band
+    lora.set_adr(False)            # ADR off, or the network overrides the DR
+    lora.set_data_rate(DATA_RATE)  # AT+DR=5      -> SF7BW125
     lora.set_mode_otaa()
     lora.set_join_eui(join_eui)
     lora.set_app_key(app_key)
     lora.set_port(UPLINK_PORT)
+
+    # Read back what the module actually applied. The duty-cycle budget is only
+    # valid at DR5/SF7, so surface a mismatch loudly rather than transmitting
+    # at an unknown spreading factor. Non-fatal: a firmware that answers AT+DR
+    # in an unexpected shape must not stop us joining.
+    reported = lora.get_data_rate()
+    if reported is None:
+        print("[init] WARNING: could not read back the data rate; "
+              "airtime budget is unverified")
+    elif "DR5" in reported or "SF7" in reported:
+        print(f"[init] data rate confirmed: {reported}")
+    else:
+        print(f"[init] WARNING: expected DR5/SF7 but module reports {reported!r} "
+              "— airtime budget may be exceeded")
 
 
 def _join_with_backoff(lora):
@@ -130,7 +153,7 @@ def main():
     print("cp-loraE5 sensor node starting")
     print(f"  DevEUI:   {deveui}")
     print(f"  JoinEUI:  {joineui}")
-    print(f"  Region:   {REGION}  Port: {UPLINK_PORT}  Period: {period}s")
+    print(f"  Region:   {REGION}  DR: {DATA_RATE}  Port: {UPLINK_PORT}  Period: {period}s")
     print(f"  Watchdog: disabled (CP 10.2.1 quirk)")
     print("=" * 40)
 
