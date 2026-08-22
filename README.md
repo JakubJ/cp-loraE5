@@ -38,7 +38,8 @@ Full pin map: [`docs/pinout.md`](docs/pinout.md).
 3. Drag
    [`adafruit-circuitpython-raspberry_pi_pico2_w-en_US-10.2.1.uf2`](https://circuitpython.org/board/raspberry_pi_pico2_w/)
    onto it.
-4. The board reboots as `CIRCUITPY`. **Done — never touch USB again.**
+4. The board reboots as `CIRCUITPY`. One more USB step follows (step 2),
+   then you are on Wi-Fi for good.
 
 ### 2. Configure Wi-Fi + LoRaWAN secrets
 
@@ -50,6 +51,13 @@ $EDITOR settings.toml
 
 Copy `settings.toml` to the `CIRCUITPY` drive over USB (one last USB
 interaction), then **power-cycle the Pico** (hard reset).
+
+> **Order matters.** `boot.py` calls `storage.disable_usb_drive()`, so once it
+> is deployed the `CIRCUITPY` drive no longer appears over USB. Copy
+> `settings.toml` *before* deploying `boot.py` — i.e. straight after the UF2
+> flash, while the drive is still visible. If you need the drive back later,
+> boot into **safe mode** (`boot.py` is skipped there) or edit `settings.toml`
+> over the Web Workflow instead.
 
 Web Workflow comes up at `http://<pico>.local/`. Enter the password you set
 in `CIRCUITPY_WEB_API_PASSWORD`.
@@ -73,48 +81,84 @@ Console: https://console.thethingsnetwork.org/
 ```bash
 # Edit anything in src/ or code.py, then:
 python3 tools/deploy.py
+python3 tools/deploy.py --files code.py      # push a single file
 
-# Open the REPL in your browser to see logs:
+# Watch the logs from the terminal (auto-reconnects, like tail -f):
+python3 tools/watch.py --seconds 60
+
+# Or one-shot REPL interactions:
+python3 tools/repl.py --reload               # Ctrl-D: restart code.py
+python3 tools/repl.py --send 'print(1+1)'
+
+# Or read the same REPL in a browser:
 ./scripts/open_serial.sh    # opens http://<pico>.local/cp/serial/
 ```
 
-`tools/deploy.py` pushes every `.py` under `src/` plus `code.py` and `boot.py`
-over the Web Workflow HTTP API (Basic Auth). The Pico auto-reloads within
-~3 seconds.
+All host tools default to `pico.local`; override with `--host` or `$PICO_HOST`.
+They read `CIRCUITPY_WEB_API_PASSWORD` from your **local** `settings.toml`,
+else prompt.
+
+`tools/deploy.py` PUTs every `.py` under `src/` plus `code.py` and `boot.py`
+over the Web Workflow HTTP API (Basic Auth), creating parent directories as
+needed. It never uploads `settings.toml` — secrets go over USB once. The Pico
+auto-reloads within ~3 seconds.
+
+`tools/watch.py` and `tools/repl.py` speak the Web Workflow's WebSocket REPL
+with a hand-rolled client; CircuitPython closes the socket ~0.4 s after the
+last byte, so both reconnect in a loop. That is normal, not an error.
 
 ## Repo layout
 
 ```
-code.py              # entrypoint — Wi-Fi wait, LoRa init, uplink loop
-boot.py              # intentionally empty
+code.py              # entrypoint — Wi-Fi wait, LoRa init, join, uplink loop
+boot.py              # storage.disable_usb_drive() — hands the FS to CP + workflow
 settings.toml        # gitignored — Wi-Fi creds + LoRaWAN AppKey
 settings.toml.example
+CLAUDE.md            # architecture notes for Claude Code
 src/
-  lora_e5.py         # ~80-line AT command driver (custom)
-  cayennelpp.py      # ~10-line encoder
+  lora_e5.py         # AT command driver (custom)
+  cayennelpp.py      # Cayenne LPP encoder (no hardware imports — host-testable)
   uplink.py          # payload composition + send
-  config.py          # typed settings.toml reader
+  config.py          # settings.toml reader (parses the file directly)
 tools/
   deploy.py          # host-side HTTP uploader
+  watch.py           # tail the REPL over WebSocket, auto-reconnecting
+  repl.py            # one-shot REPL commands / Ctrl-D reload
 scripts/
   bootstrap.sh       # re-fetch CircuitPython bundle zip into lib/
   open_serial.sh     # open the /cp/serial/ REPL in a browser
 docs/
   pinout.md          # wiring + LoRa-E5 UART defaults
+lib/                 # CircuitPython libraries — currently empty
 ```
 
 ## LoRaWAN duty-cycle budget
 
 | Setting | Value |
 |---|---|
-| Region | EU868, SF7 fixed (`AT+DR=5`, `AT+ADR=OFF`) |
+| Band | EU868 (`AT+DR=EU868`) |
+| ADR | off (`AT+ADR=OFF`) |
+| Data rate | **not explicitly pinned — see note below** |
 | Period | 5 min |
-| Payload | ~6 bytes Cayenne LPP (2 channels) |
-| Airtime / uplink | ~0.06 s |
-| **Airtime / day** | **~17 s** (TTN fair-use cap = 30 s/24 h ✓) |
+| Payload | 4 bytes Cayenne LPP (temperature only; 8 with voltage) |
+| Airtime / uplink | ~0.06 s **at SF7** |
+| **Airtime / day** | **~17 s** at SF7 (TTN fair-use cap = 30 s/24 h ✓) |
 
 **Do not** lift ADR or shorten the period without re-checking airtime. SF12
 at 5 min would burn ~432 s/day — 14× over the cap.
+
+> **Unverified: the data rate may not actually be pinned to SF7.**
+> On the LoRa-E5, `AT+DR` is overloaded: `AT+DR=EU868` selects the *band*,
+> while `AT+DR=5` selects the *data rate* (DR5 = SF7BW125). `code.py` sends
+> only `AT+DR=EU868` and `AT+ADR=OFF` — it never sends `AT+DR=5`. With ADR
+> off and no explicit DR, the module falls back to its own default data rate,
+> which is not guaranteed to be SF7. The airtime figures above assume SF7, so
+> they are only valid if that assumption holds.
+>
+> This could not be checked while the E5 was unwired. Once it is connected,
+> query the module with `AT+DR` and confirm the reported DR before trusting
+> the budget; if it is not DR5, add an explicit `AT+DR=5` after the band is
+> set.
 
 ## Gotchas
 
@@ -126,14 +170,69 @@ at 5 min would burn ~432 s/day — 14× over the cap.
 - **First-boot captive portal** at `http://192.168.4.1` if Wi-Fi creds are
   wrong — this is the recovery path, *not* a brick.
 - **`microcontroller.cpu.temperature` is die temperature**, typically
-  50–70 °C at idle. Not ambient. If you want ambient, add an external
-  sensor (DS18B20 / TMP36).
+  40–70 °C depending on load and ambient (measured 40.2 °C idle on a Pico 2W).
+  Not ambient. If you want ambient, add an external sensor (DS18B20 / TMP36).
+- **`microcontroller.cpu.voltage` returns `None` on RP2350** (CircuitPython
+  10.2.1). The encoder omits the voltage channel when it is `None`, so uplinks
+  are 4 bytes / 1 channel today, not 8 / 2. Both paths are kept working — if a
+  future firmware exposes the reading, the second channel reappears on its own.
+- **The hardware watchdog is intentionally disabled.** On CP 10.2.1,
+  `microcontroller.watchdog` with `mode=RESET` can fire immediately at boot
+  regardless of the timeout, producing a reset loop. `LoraE5` still accepts a
+  `watchdog=` kwarg, but it is a no-op. Do not re-enable without hardware
+  testing; CP's auto-reload is the crash-safety net.
+- **`boot.py` disables the USB drive**, so `CIRCUITPY` will not mount over USB.
+  Use the Web Workflow, or boot into safe mode to get the drive back.
 - **`AT+MSGHEX` vs `AT+CMSGHEX`**: unconfirmed vs confirmed. This project
   uses unconfirmed; confirmed is for actuators where you need acks.
 - **LoRa-E5 echoes commands by default**; we send `ATE0` once at boot to
   silence echo.
 - **Frame counter resets on power-cycle.** The TTN console may briefly
   reject uplinks after a reboot — wait a second frame.
+
+## Troubleshooting
+
+**Symptom: the board looks like it reboots constantly and never mentions the
+LoRa-E5.** Check that `code.py` on the device is not truncated. A PUT that is
+interrupted mid-write leaves a 0-byte file, and an empty `code.py` makes
+CircuitPython idle and re-run, which reads like a boot loop. Compare the device
+against the repo:
+
+```bash
+python3 - <<'EOF'
+import sys, urllib.request, hashlib; sys.path.insert(0, "tools")
+import deploy
+from pathlib import Path
+HOST = "pico.local"
+auth = deploy._basic_auth_header(deploy.read_password(HOST))
+for rel in deploy.DEFAULT_FILES:
+    r = urllib.request.urlopen(urllib.request.Request(
+        f"http://{HOST}/fs/{rel}", headers={"Authorization": auth}), timeout=8).read()
+    l = Path(rel).read_bytes()
+    print(f"{rel:<22} {len(l):>5}B {'SAME' if r == l else '*** DIFFERS ***'}")
+EOF
+```
+
+**Is it actually rebooting?** `microcontroller.cpu.reset_reason` tells you
+(`POWER_ON` means it has not reset since power-up). A real reset also drops the
+Web Workflow for a few seconds while Wi-Fi re-associates, so a steady stream of
+HTTP 200s from `/cp/version.json` rules one out.
+
+**Expected output with the E5 unwired** — this is healthy, not a fault:
+
+```
+-- retry 1/2 for 'ATE0'
+-- retry 1/3 for 'AT'
+[init] LoRa-E5 not responding: timeout waiting for ('OK',) ...; retry in 5s
+```
+
+The cycle repeats about every 15 s: the AT timeouts themselves cost ~10 s
+(ATE0 2x1 s + AT 3x2 s) before the 5 s sleep. This path deliberately does *not*
+consume the join backoff.
+
+**The device can drift from the repo.** `deploy.py` pushes repo -> device only,
+and never pulls. If someone edits a file through the Web Workflow editor, the
+next deploy silently overwrites it. Compare before deploying if in doubt.
 
 ## References
 
