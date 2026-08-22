@@ -1,22 +1,81 @@
 """Typed access to settings.toml on the CIRCUITPY drive.
 
-CircuitPython firmware parses settings.toml at boot and exposes its keys via
-the `settings` module. This module reads our custom LORA_* keys with
-validation and clear error messages pointing to settings.toml.example.
+We read settings.toml directly from the filesystem rather than via the
+frozen `settings` module. CircuitPython normally generates that module
+from settings.toml at boot, but on some firmware builds (or if the file
+fails to parse in a way the firmware doesn't tolerate) the module is
+not created and `import settings` raises ImportError.
 
-The user copies settings.toml.example -> settings.toml on the CIRCUITPY drive,
-fills in real values, and HARD-RESETS the Pico (soft reload silently ignores
-settings.toml changes).
+Reading the file directly is portable across builds, equally fast (we
+parse once and cache), and removes the dependency on firmware internals.
+
+Only the keys we actually need are exposed. Comments (`#`) and blank lines
+are ignored. `KEY = "value"` and `KEY=value` are both accepted; values may
+be double- or single-quoted; an inline `# comment` after a quoted value
+is tolerated. UTF-8 BOM at the start of the file is stripped.
+
+After editing settings.toml you must HARD-RESET the Pico (power-cycle);
+soft reload silently ignores changes — and our cache would also be stale.
 """
-
-import settings
-
 
 _HEX_ALPHABET = set("0123456789ABCDEFabcdef")
 
+_SETTINGS_PATH = "/settings.toml"
+_cache = None
+
+
+def _parse():
+    """Parse settings.toml into a dict. Result is cached for the lifetime
+    of this module (one settings.toml read per process)."""
+    global _cache
+    if _cache is not None:
+        return _cache
+
+    try:
+        with open(_SETTINGS_PATH, "r") as f:
+            text = f.read()
+    except OSError as e:
+        raise RuntimeError(
+            f"cannot read {_SETTINGS_PATH}: {e}. "
+            "Copy settings.toml.example to settings.toml on CIRCUITPY, "
+            "fill in real values, and hard-reset the Pico."
+        )
+
+    # Strip UTF-8 BOM if present (some Windows editors add one)
+    if text.startswith("﻿"):
+        text = text[1:]
+
+    out = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if "=" not in stripped:
+            continue
+        key, _, val = stripped.partition("=")
+        key = key.strip()
+        val = val.strip()
+        if not key:
+            continue
+        # Strip surrounding quotes if present
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+            val = val[1:-1]
+        # Tolerate an inline `# comment` after a quoted value:
+        #   KEY = "value"  # comment
+        # Take only what's between the first pair of quotes.
+        if val.startswith('"'):
+            end = val.find('"', 1)
+            if end != -1:
+                val = val[1:end]
+        out[key] = val
+
+    _cache = out
+    return out
+
 
 def _req(key):
-    val = getattr(settings, key, None)
+    s = _parse()
+    val = s.get(key)
     if val is None or val == "":
         raise RuntimeError(
             f"settings.toml is missing required key {key!r}. "
@@ -52,7 +111,7 @@ def appkey():
 
 def uplink_period_seconds():
     """Return the uplink period (seconds). Defaults to 300 (5 min)."""
-    raw = getattr(settings, "LORA_UPLINK_PERIOD_SECONDS", None)
+    raw = _parse().get("LORA_UPLINK_PERIOD_SECONDS")
     if raw is None:
         return 300
     try:
