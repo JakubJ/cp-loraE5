@@ -1,7 +1,8 @@
 """Thin Seeed LoRa-E5 AT command driver for CircuitPython.
 
-Designed for OTAA on EU868 with ADR off and SF7 fixed. Handles echo
-suppression (ATE0), unsolicited +JOIN:/+CMSGHEX: events, timeouts, retries.
+Designed for OTAA on EU868 with ADR off and SF7 fixed. Handles the
++JOIN:/+MSGHEX: event streams, timeouts, retries, and AT+LOWPOWER sleep
+(sleep() after an uplink; every command wakes the module first).
 
 Reference: LoRa-E5 AT Command Specification V1.1
 https://files.seeedstudio.com/products/SenseCAP/LoRa-E5%20mini%20module/LoRa-E5%20AT%20Command%20Specification_V1.1%20.pdf
@@ -57,6 +58,11 @@ class LoraE5:
         self._uart = uart
         self._debug = debug
         self._buf = bytearray()
+        # We don't know whether the module is asleep: after a deep-sleep wake
+        # of the Pico it still is (AT+LOWPOWER from the previous run). Assume
+        # so; waking an awake module is harmless (see wake()).
+        self._asleep = True
+        self._lowpower_ok = True
 
     def _feed(self):
         pass  # no-op while watchdog is disabled
@@ -102,6 +108,7 @@ class LoraE5:
         """
         if expect is None:
             expect = (_reply_prefix(cmd),)
+        self._ensure_awake()
         last_err = None
         for attempt in range(retries):
             self._feed()
@@ -145,6 +152,44 @@ class LoraE5:
                 print("<<", text)
             if text:
                 lines.append(text)
+
+    # ------------------------------------------------------------ low power
+    def _ensure_awake(self):
+        if self._asleep:
+            self.wake()
+
+    def wake(self):
+        """Wake the E5 from AT+LOWPOWER.
+
+        Any UART byte wakes it, but that byte (and possibly the rest of the
+        line) is lost while the MCU leaves stop mode. So send a throwaway
+        `AT`, give the module a moment, and discard whatever comes back:
+        `+LOWPOWER: WAKEUP` if it was asleep, `+AT: OK` if it was not.
+        """
+        self._asleep = False
+        self._buf = bytearray()
+        self._uart.write(b"AT\r\n")
+        time.sleep(0.05)
+        self._drain(0.3)
+
+    def sleep(self):
+        """Put the E5 into stop mode until the next UART byte (AT+LOWPOWER).
+
+        The LoRaWAN session (DevAddr, keys, frame counters) stays in RAM, so
+        no rejoin is needed afterwards. Returns True if the module confirmed.
+        If the firmware rejects the command we stop trying for this boot
+        instead of failing the uplink loop.
+        """
+        if not self._lowpower_ok:
+            return False
+        try:
+            self._send_cmd("AT+LOWPOWER", timeout=1.0, retries=1)
+        except ATError as e:
+            print(f"[lora] AT+LOWPOWER not accepted ({e}); module stays awake")
+            self._lowpower_ok = False
+            return False
+        self._asleep = True
+        return True
 
     # --------------------------------------------------------------- commands
     def init(self):
@@ -242,6 +287,7 @@ class LoraE5:
         next command (send_hex() used to take that `Done` as its own).
         """
         self._feed()
+        self._ensure_awake()
         self._drain(0.2)
         self._buf = bytearray()
         self._uart.write(b"AT+JOIN\r\n")
@@ -275,6 +321,7 @@ class LoraE5:
         cmd = "AT+CMSGHEX" if confirmed else "AT+MSGHEX"
         prefix = _reply_prefix(cmd) + ":"
         self._feed()
+        self._ensure_awake()
         # Discard leftovers (e.g. a late `+JOIN: Done`) so they can't be
         # mistaken for this message's `Done`.
         self._drain(0.2)

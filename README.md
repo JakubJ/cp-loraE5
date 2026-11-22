@@ -9,7 +9,9 @@ RP2350, so that channel is currently omitted from the payload.
 Development is **Wi-Fi only**: edit code locally, push to the Pico over the
 built-in Adafruit Web Workflow, watch the REPL over the same workflow's
 WebSocket. No USB *data* connection after the one-time UF2 flash — the cable
-stays plugged in, but only as the 5 V supply for both boards.
+stays plugged in, but only as the 5 V supply for both boards. (The optional
+power-saving modes switch Wi-Fi off after a 10-minute window — see
+[Power consumption](#power-consumption).)
 
 ## Hardware
 
@@ -129,7 +131,7 @@ last byte, so both reconnect in a loop. That is normal, not an error.
 ```
 code.py              # entrypoint — Wi-Fi wait, LoRa init, join, uplink loop
 boot.py              # storage.disable_usb_drive() — hands the FS to CP + workflow
-settings.toml        # gitignored — Wi-Fi creds + LoRaWAN AppKey
+settings.toml        # gitignored — Wi-Fi creds, LoRaWAN AppKey, power mode
 settings.toml.example
 CLAUDE.md            # architecture notes for Claude Code
 src/
@@ -187,6 +189,36 @@ a firmware that answers in an unexpected shape will not stop the node joining.
 > `+DR: EU868 DR5  SF7  BW125K`, boot logs `data rate confirmed: DR5`, and TTN
 > shows uplinks at SF7BW125. If a boot ever warns instead, the airtime figures
 > above do not hold.
+
+## Power consumption
+
+Between uplinks the node idles at roughly **55 mA** (estimate: Wi-Fi ~30 mA,
+RP2350 ~20 mA, LoRa-E5 ~6 mA), about 1.3 Ah per day. The uplink itself is
+negligible (< 0.01 mAh), so savings have to come from the idle time.
+`LORA_POWER_MODE` in `settings.toml` selects how hard the node saves:
+
+| `LORA_POWER_MODE` | Wi-Fi / Web Workflow | Pico between uplinks |
+|---|---|---|
+| `always_on` *(default)* | always up | awake, 1 s sleep slices |
+| `wifi_window` | up 10 min after power-on, then off until the next power-cycle | awake |
+| `deep_sleep` | up 10 min after power-on, then off | deep sleep; `code.py` restarts on every wake |
+
+In every mode the LoRa-E5 is put to sleep with `AT+LOWPOWER` after each
+uplink and woken by the next command; it keeps its LoRaWAN session, so no
+rejoin is needed. In `deep_sleep` the E5 stays powered while the Pico sleeps,
+so a wake skips init and join and sends straight away. Only a power-on (or a
+lost session) joins, which keeps the join airtime in budget.
+
+To deploy or watch logs in `wifi_window` / `deep_sleep`, power-cycle the board
+and use the 10-minute window (every power-cycle costs one join). Switching
+modes means editing `settings.toml`, so the usual hard power-cycle applies.
+
+> **Not yet verified on hardware.** Open points: whether E5 firmware 4.0.11
+> accepts `AT+LOWPOWER` and keeps the session, whether the Pico's UART pin
+> wakes the E5 during deep sleep, and what the firmware's Wi-Fi reconnect on
+> every deep-sleep wake costs. While USB is connected to a computer,
+> CircuitPython only *simulates* deep sleep, so measure the real current with
+> the board powered through `VSYS`.
 
 ## Gotchas
 

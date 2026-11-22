@@ -138,6 +138,35 @@ Keep the encoder free of hardware imports.
 `_sleep()` sleeps in 1 s slices so the Web Workflow stays responsive during the
 5-minute idle — never replace it with a bare `time.sleep(period)`.
 
+### Power modes (`LORA_POWER_MODE`) — unverified on hardware
+
+Idle, not the radio, dominates consumption: ~55 mA continuously (Wi-Fi ~30,
+RP2350 ~20, E5 ~6), while an uplink costs < 0.01 mAh. Three levers:
+
+- **E5 sleep, every mode:** `_uplink_once()` calls `lora.sleep()`
+  (`AT+LOWPOWER`) after each successful uplink. `LoraE5` tracks `_asleep`
+  (starting `True`, because after a Pico deep-sleep wake the E5 is still
+  asleep) and every command first calls `wake()`: a throwaway `AT`, then a
+  drain of `+LOWPOWER: WAKEUP`/`+AT: OK`. If the firmware rejects
+  `AT+LOWPOWER`, `sleep()` gives up for that boot instead of breaking uplinks.
+- **`wifi_window`:** Wi-Fi up for `WIFI_SERVICE_WINDOW_S` (600 s) after a cold
+  boot, then `wifi.radio.enabled = False` — Web Workflow is gone until the
+  next power-cycle (which costs a join). Power-saving modes wait at most
+  `WIFI_WAIT_S` for Wi-Fi instead of forever.
+- **`deep_sleep`:** same window, then `alarm.exit_and_deep_sleep_until_alarms`
+  between uplinks. Each wake re-runs `code.py`; `_woke_from_deep_sleep()`
+  (a `TimeAlarm` in `alarm.wake_alarm`) routes it to `_after_deep_sleep()`,
+  which **skips init and join** — the E5 stays powered and keeps the session.
+  Never make the wake path join: a join per wake (SF12) would burn the daily
+  airtime in about an hour. A failed uplink there falls back to init + join.
+
+Open questions for the first hardware test: does `AT+LOWPOWER` on 4.0.11
+answer `+LOWPOWER: SLEEP` and keep the session; does GP0 float when the Pico
+deep-sleeps and wake the E5; how much the firmware's Wi-Fi reconnect on every
+deep-sleep wake costs (it runs before `code.py`; dropping
+`CIRCUITPY_WIFI_SSID` would avoid it but also the service window). While USB
+is connected to a host, CP only simulates deep sleep — measure on `VSYS`.
+
 ### The watchdog is intentionally disabled
 
 On CP 10.2.1, `microcontroller.watchdog` with `mode=RESET` fires immediately on

@@ -11,14 +11,27 @@ Wi-Fi is brought up by CircuitPython firmware from settings.toml before code.py
 runs — we don't call wifi.radio.connect() here. The Web Workflow + WebSocket
 REPL are reachable from boot.
 
+Power (LORA_POWER_MODE in settings.toml, see src/config.py):
+  - In every mode the LoRa-E5 is put to sleep (AT+LOWPOWER) after each
+    uplink; it keeps its LoRaWAN session and wakes on the next UART byte.
+  - always_on (default): Wi-Fi and Web Workflow stay up all the time.
+  - wifi_window: Wi-Fi stays up for WIFI_SERVICE_WINDOW_S after a cold boot
+    (time to deploy or watch), then is switched off until the next
+    power-cycle.
+  - deep_sleep: same service window, then the Pico deep-sleeps between
+    uplinks. Every wake restarts code.py; because the E5 stays powered and
+    still holds the session, a wake skips init and join and goes straight to
+    the uplink. Only a cold boot (or a lost session) joins.
+
 Resilience:
   - No hardware watchdog. On CircuitPython 10.2.1, microcontroller.watchdog
     with mode=RESET can fire immediately during some boot sequences regardless
     of the configured timeout, producing a reset loop. The supervisor's
     built-in soft-reload and auto-reload cover our failure modes instead.
     Do not re-enable without testing on hardware.
-  - Wi-Fi-wait retries forever (never raises) rather than crashing on a brief
-    radio flap.
+  - Wi-Fi-wait retries forever in always_on (never raises) rather than
+    crashing on a brief radio flap; the power-saving modes give up after
+    WIFI_WAIT_S so a missing AP can't stop the uplinks.
   - Exponential backoff on join failure: 30s -> 60s -> 120s -> 300s -> 600s.
   - After one full backoff cycle fails, microcontroller.reset() and start over.
   - On uplink failure, drop back into a fresh OTAA join (the LoRaWAN session
@@ -47,6 +60,9 @@ DATA_RATE = 5           # AT+DR=<n> — EU868 DR5 = SF7BW125; the airtime
                         # budget in README.md assumes this. Do not raise the
                         # spreading factor without recomputing airtime.
 
+WIFI_SERVICE_WINDOW_S = 600  # wifi_window / deep_sleep: Wi-Fi up after cold boot
+WIFI_WAIT_S = 30             # power-saving modes: stop waiting for Wi-Fi after this
+
 
 def _sleep(seconds):
     """Sleep in 1-second slices. Yields enough for Web Workflow to respond."""
@@ -56,22 +72,55 @@ def _sleep(seconds):
         seconds -= chunk
 
 
-def _wait_for_wifi():
-    """Block until Wi-Fi is connected. RETRIES FOREVER — never raises.
+def _wait_for_wifi(timeout=None):
+    """Wait until Wi-Fi is connected. Returns True once it is.
 
-    Web Workflow usually has Wi-Fi up before code.py runs, but during
-    brief outages the radio can flap. We don't raise on failure — we
-    just retry. The CP auto-reload is our crash-safety net if anything
-    else goes wrong.
+    With timeout=None this RETRIES FOREVER and never raises: Web Workflow
+    usually has Wi-Fi up before code.py runs, but during brief outages the
+    radio can flap. With a timeout, returns False when it runs out.
     """
+    deadline = None if timeout is None else time.monotonic() + timeout
     while True:
         try:
             if wifi.radio.connected:
                 print("Wi-Fi connected:", wifi.radio.ipv4_address)
-                return
+                return True
         except Exception as e:
             print(f"[wifi] radio not ready: {e}")
+        if deadline is not None and time.monotonic() >= deadline:
+            print(f"[wifi] not connected after {timeout}s; continuing without it")
+            return False
         _sleep(1)
+
+
+def _wifi_off():
+    """Switch the radio off. Web Workflow is gone until the next power-cycle."""
+    try:
+        wifi.radio.enabled = False
+        print("[power] Wi-Fi off")
+    except Exception as e:
+        print(f"[power] could not switch Wi-Fi off: {e}")
+
+
+def _woke_from_deep_sleep():
+    """True if this run of code.py is a wake from our own deep-sleep alarm."""
+    try:
+        import alarm
+        return isinstance(alarm.wake_alarm, alarm.time.TimeAlarm)
+    except (ImportError, AttributeError):
+        return False
+
+
+def _deep_sleep(seconds):
+    """Deep-sleep the Pico; code.py starts over when the alarm fires.
+
+    While USB is connected to a host, CircuitPython only simulates deep sleep
+    (the behaviour is the same, the power saving is not).
+    """
+    import alarm
+    print(f"[power] deep sleep {seconds}s")
+    wake = alarm.time.TimeAlarm(monotonic_time=time.monotonic() + seconds)
+    alarm.exit_and_deep_sleep_until_alarms(wake)
 
 
 def _new_uart():
@@ -111,6 +160,21 @@ def _init_lora(lora, app_key, join_eui):
               "— airtime budget may be exceeded")
 
 
+def _init_until_ok(lora, app_key, join_eui):
+    """Initialize the LoRa-E5, retrying every 5 s.
+
+    If it doesn't respond (wiring not done, no power, wrong baud), don't burn
+    the join backoff: log clearly and retry.
+    """
+    while True:
+        try:
+            _init_lora(lora, app_key, join_eui)
+            return
+        except ATError as e:
+            print(f"[init] LoRa-E5 not responding: {e}; retry in 5s")
+            _sleep(5)
+
+
 def _join_with_backoff(lora):
     """Try to join OTAA. Sleeps between attempts."""
     for attempt, delay in enumerate(JOIN_BACKOFF_S):
@@ -121,6 +185,13 @@ def _join_with_backoff(lora):
         print(f"[join] failed, sleeping {delay}s before retry")
         _sleep(delay)
     return False
+
+
+def _join_or_reset(lora):
+    """One full join cycle; if it fails, reset the controller and start fresh."""
+    if not _join_with_backoff(lora):
+        print("[join] gave up after backoff cycle; resetting controller")
+        microcontroller.reset()
 
 
 def _read_sensor():
@@ -134,60 +205,87 @@ def _read_sensor():
     return float(temp), volts
 
 
-def main():
-    _wait_for_wifi()
+def _uplink_once(lora):
+    """Measure and send one uplink, then put the E5 to sleep.
 
-    deveui = config.deveui()
+    Returns True on success, False if the caller should rejoin.
+    """
+    try:
+        temp_c, volts = _read_sensor()
+        payload = build_payload(temp_c, volts)
+        v_text = f"{volts:.2f}V" if volts is not None else "n/a"
+        print(f"[uplink] temp={temp_c:.1f}C vbat={v_text} -> {payload}")
+        if not send_uplink(lora, payload):
+            print("[uplink] send returned False; rejoin")
+            return False
+    except ATError as e:
+        print(f"[uplink] AT error: {e}; rejoin")
+        return False
+    except Exception as e:
+        print(f"[uplink] unexpected {type(e).__name__}: {e}; rejoin")
+        return False
+    lora.sleep()
+    return True
+
+
+def _after_deep_sleep(period, appkey, joineui):
+    """Wake path of deep_sleep mode: uplink with the E5's existing session.
+
+    Wi-Fi came up again with the firmware's boot; switch it off first. If the
+    uplink fails (the E5 lost its session, e.g. it browned out), fall back to
+    the full init + join and retry once before sleeping again.
+    """
+    _wifi_off()
+    lora = LoraE5(_new_uart(), debug=True)
+    if not _uplink_once(lora):
+        _init_until_ok(lora, appkey, joineui)
+        _join_or_reset(lora)
+        _uplink_once(lora)
+    _deep_sleep(period)
+
+
+def main():
+    mode = config.power_mode()
     joineui = config.joineui()
     appkey = config.appkey()
     period = config.uplink_period_seconds()
+
+    if mode == "deep_sleep" and _woke_from_deep_sleep():
+        _after_deep_sleep(period, appkey, joineui)
+        return  # not reached: deep sleep restarts code.py
+
+    _wait_for_wifi(None if mode == "always_on" else WIFI_WAIT_S)
+    deveui = config.deveui()
 
     print("=" * 40)
     print("cp-loraE5 sensor node starting")
     print(f"  DevEUI:   {deveui}")
     print(f"  JoinEUI:  {joineui}")
     print(f"  Region:   {REGION}  DR: {DATA_RATE}  Port: {UPLINK_PORT}  Period: {period}s")
+    print(f"  Power:    {mode}")
     print("  Watchdog: disabled (see module docstring)")
     print("=" * 40)
 
-    uart = _new_uart()
-    lora = LoraE5(uart, debug=True)
+    lora = LoraE5(_new_uart(), debug=True)
+    _init_until_ok(lora, appkey, joineui)
 
-    # Try to initialize the LoRa-E5. If it doesn't respond (no UART responder
-    # yet — wiring not done, no power, wrong baud), don't burn the join backoff:
-    # log clearly and retry every 5 s.
-    while True:
-        try:
-            _init_lora(lora, appkey, joineui)
-            break
-        except ATError as e:
-            print(f"[init] LoRa-E5 not responding: {e}; retry in 5s")
-            _sleep(5)
+    # Cold boot: in the power-saving modes Wi-Fi stays up for a service window
+    # (deploy, watch.py) before it is switched off.
+    window_ends = None
+    if mode != "always_on":
+        window_ends = time.monotonic() + WIFI_SERVICE_WINDOW_S
+        print(f"[power] Wi-Fi service window: {WIFI_SERVICE_WINDOW_S}s")
 
     while True:
-        # One full join cycle: try up to JOIN_ATTEMPTS_PER_CYCLE times with
-        # backoff between. If all fail, reset the controller and start fresh.
-        if not _join_with_backoff(lora):
-            print("[join] gave up after backoff cycle; resetting controller")
-            microcontroller.reset()
+        _join_or_reset(lora)
 
         # Uplink loop. Any failure drops us back to the join cycle.
-        while True:
-            try:
-                temp_c, volts = _read_sensor()
-                payload = build_payload(temp_c, volts)
-                v_text = f"{volts:.2f}V" if volts is not None else "n/a"
-                print(f"[uplink] temp={temp_c:.1f}C vbat={v_text} -> {payload}")
-                if not send_uplink(lora, payload):
-                    print("[uplink] send returned False; rejoin")
-                    break
-            except ATError as e:
-                print(f"[uplink] AT error: {e}; rejoin")
-                break
-            except Exception as e:
-                print(f"[uplink] unexpected {type(e).__name__}: {e}; rejoin")
-                break
-
+        while _uplink_once(lora):
+            if window_ends is not None and time.monotonic() >= window_ends:
+                window_ends = None
+                _wifi_off()
+            if mode == "deep_sleep" and window_ends is None:
+                _deep_sleep(period)
             _sleep(period)
 
 

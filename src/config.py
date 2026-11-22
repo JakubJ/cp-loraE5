@@ -123,3 +123,25 @@ def uplink_period_seconds():
             "LORA_UPLINK_PERIOD_SECONDS must be >= 30 (TTN fair-use policy)."
         )
     return n
+
+POWER_MODES = ("always_on", "wifi_window", "deep_sleep")
+
+
+def power_mode():
+    """Return LORA_POWER_MODE. Defaults to "always_on" (Wi-Fi never off).
+
+    - always_on:   Wi-Fi and Web Workflow stay up; the Pico idles awake.
+    - wifi_window: Wi-Fi stays up for a service window after a cold boot,
+                   then is switched off until the next power-cycle.
+    - deep_sleep:  like wifi_window, then the Pico deep-sleeps between
+                   uplinks (code.py restarts on every wake).
+    """
+    raw = _parse().get("LORA_POWER_MODE")
+    if raw is None or raw.strip() == "":
+        return "always_on"
+    mode = raw.strip().lower()
+    if mode not in POWER_MODES:
+        raise RuntimeError(
+            f"LORA_POWER_MODE must be one of {', '.join(POWER_MODES)}; got {raw!r}"
+        )
+    return mode

@@ -22,3 +22,9 @@ LORA_JOINEUI = "0000000000000000"
 # 32-hex-char (16-byte) AppKey. Generate randomly, paste into TTN and into
 # this file. AT+KEY=APPKEY,"<this-value>" is sent to the LoRa-E5 at boot.
 LORA_APPKEY = "00112233445566778899AABBCCDDEEFF"
+
+# --- Power (see code.py docstring) ---
+# always_on   = Wi-Fi + Web Workflow always up (default)
+# wifi_window = Wi-Fi up 10 min after power-on, then off until next power-cycle
+# deep_sleep  = as wifi_window, then the Pico deep-sleeps between uplinks
+LORA_POWER_MODE = "always_on"
