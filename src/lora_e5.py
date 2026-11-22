@@ -16,6 +16,34 @@ class ATError(Exception):
     """AT command failed (no OK within timeout, or ERR response)."""
 
 
+def _to_text(line):
+    """Decode a UART line to stripped str without ever raising.
+
+    CircuitPython's bytes.decode() takes no keyword arguments and ignores the
+    positional errors="replace" (it still raises UnicodeError), so CPython's
+    `line.decode("utf-8", errors="replace")` crashes on-device. Power-up noise
+    from the E5 can put non-UTF-8 bytes on the line; drop all but printable ASCII
+    in that case.
+    """
+    try:
+        return line.decode("utf-8").strip()
+    except UnicodeError:
+        return "".join(chr(b) for b in line if 32 <= b < 127).strip()
+
+
+def _reply_prefix(cmd):
+    """`AT` -> `+AT`, `AT+DR=5` -> `+DR`, `AT+ID=DevEui` -> `+ID`."""
+    name = cmd[3:] if cmd.startswith("AT+") else cmd
+    for sep in "=?":
+        name = name.split(sep, 1)[0]
+    return "+" + name
+
+
+def _is_error(text):
+    """E5 4.0.x reports `+<NAME>: ERROR(<n>)`; older docs show `+ERR`."""
+    return "ERROR(" in text or text.startswith("+ERR")
+
+
 class LoraE5:
     """Line-oriented AT command interface to the Seeed LoRa-E5 mini."""
 
@@ -62,9 +90,18 @@ class LoraE5:
             if not n:
                 break
 
-    def _send_cmd(self, cmd, expect=("OK",), timeout=2.0, retries=3):
+    def _send_cmd(self, cmd, expect=None, timeout=2.0, retries=3):
         """Send `cmd` (str) + CRLF; collect response lines until one matches `expect`
-        or `+ERR`/timeout. Returns the list of response lines on success."""
+        or an error/timeout. Returns the list of response lines on success.
+
+        The E5 (firmware 4.0.x) never answers a bare `OK`: every reply is
+        `+<NAME>: ...` (`AT` -> `+AT: OK`, `AT+DR=EU868` -> `+DR: EU868`) and
+        failures are `+<NAME>: ERROR(<n>)`. So by default we expect the
+        `+<NAME>` prefix derived from `cmd`. After a match we keep reading
+        briefly, because some commands reply with several lines.
+        """
+        if expect is None:
+            expect = (_reply_prefix(cmd),)
         last_err = None
         for attempt in range(retries):
             self._feed()
@@ -76,7 +113,7 @@ class LoraE5:
                 line = self._readline(timeout=min(0.5, deadline - time.monotonic()))
                 if line is None:
                     break
-                text = line.decode("utf-8", errors="replace").strip()
+                text = _to_text(line)
                 if self._debug:
                     print("<<", text)
                 if not text:
@@ -85,17 +122,29 @@ class LoraE5:
                 if text == cmd.strip():
                     # echo of the command itself
                     continue
-                if text.startswith("+ERR"):
+                if _is_error(text):
                     last_err = text
                     break
                 for ex in expect:
                     if text.startswith(ex):
-                        return lines
+                        return self._collect_trailing(lines)
             if self._debug:
                 print(f"-- retry {attempt + 1}/{retries} for {cmd!r}")
         if last_err:
             raise ATError(f"{cmd} returned {last_err}")
         raise ATError(f"timeout waiting for {expect} after {retries} retries on {cmd!r}")
+
+    def _collect_trailing(self, lines, quiet_s=0.2):
+        """Append any further reply lines that arrive within `quiet_s`."""
+        while True:
+            line = self._readline(timeout=quiet_s)
+            if line is None:
+                return lines
+            text = _to_text(line)
+            if self._debug:
+                print("<<", text)
+            if text:
+                lines.append(text)
 
     # --------------------------------------------------------------- commands
     def init(self):
@@ -185,26 +234,36 @@ class LoraE5:
         self._send_cmd(f"AT+PORT={port}")
 
     def join(self, timeout=15.0):
-        """OTAA join. Streams progress to stdout. Returns True on success."""
+        """OTAA join. Streams progress to stdout. Returns True on success.
+
+        Reads through to the closing `+JOIN: Done` even after the verdict:
+        `Network joined` is followed by `+JOIN: NetID ... DevAddr ...` and
+        `+JOIN: Done`, and returning early would leave those lines for the
+        next command (send_hex() used to take that `Done` as its own).
+        """
         self._feed()
+        self._drain(0.2)
+        self._buf = bytearray()
         self._uart.write(b"AT+JOIN\r\n")
         deadline = time.monotonic() + timeout
-        self._buf = bytearray()
+        joined = None
         while time.monotonic() < deadline:
             self._feed()
             line = self._readline(timeout=2.0)
             if line is None:
                 continue
-            text = line.decode("utf-8", errors="replace").strip()
+            text = _to_text(line)
             if not text:
                 continue
             if self._debug or not text.startswith("+JOIN:"):
                 print("<<", text)
             if "Network joined" in text:
-                return True
-            if "Join failed" in text or "+ERR" in text:
-                return False
-        return False
+                joined = True
+            elif "Join failed" in text or _is_error(text):
+                joined = False
+            elif text.startswith("+JOIN: Done") and joined is not None:
+                return joined
+        return bool(joined)
 
     def send_hex(self, hex_payload, port=None, confirmed=False, timeout=15.0):
         """Send `hex_payload`. Returns True on Done, False on RX timeout / +CMSGERR."""
@@ -214,24 +273,30 @@ class LoraE5:
         if len(hex_payload) % 2 != 0:
             raise ValueError("hex payload must have even length")
         cmd = "AT+CMSGHEX" if confirmed else "AT+MSGHEX"
+        prefix = _reply_prefix(cmd) + ":"
         self._feed()
+        # Discard leftovers (e.g. a late `+JOIN: Done`) so they can't be
+        # mistaken for this message's `Done`.
+        self._drain(0.2)
+        self._buf = bytearray()
         self._uart.write(f'{cmd}="{hex_payload}"\r\n'.encode("ascii"))
         deadline = time.monotonic() + timeout
-        self._buf = bytearray()
         while time.monotonic() < deadline:
             self._feed()
             line = self._readline(timeout=2.0)
             if line is None:
                 continue
-            text = line.decode("utf-8", errors="replace").strip()
+            text = _to_text(line)
             if not text:
                 continue
             if self._debug or "Done" not in text:
                 print("<<", text)
+            if not text.startswith(prefix):
+                continue  # not a reply to this command
+            if _is_error(text) or "Please join network first" in text:
+                raise ATError(f"{cmd} failed: {text}")
             if "Done" in text:
                 return True
             if "+CMSGERR" in text or "RX timeout" in text:
                 return False
-            if "+ERR" in text:
-                raise ATError(f"{cmd} failed: {text}")
         return False
