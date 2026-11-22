@@ -14,7 +14,7 @@ stays plugged in, but only as the 5 V supply for both boards.
 ## Hardware
 
 - Raspberry Pi **Pico 2W** (RP2350, Wi-Fi)
-- Seeed **LoRa-E5 mini** (LoRaWAN 1.0.2, EU868)
+- Seeed **LoRa-E5 mini** (LoRaWAN 1.0.3, EU868)
 - 4 jumper wires
 - USB cable + 5 V supply — stays connected, powering both boards
 
