@@ -1,10 +1,14 @@
 """Minimal Cayenne LPP encoder for CircuitPython.
 
 Channel assignments (LoRaWAN port 1):
-  1: Temperature (signed 0.1 °C, 2 bytes, LSB first)
-  2: Analog Input (unsigned 0.01 V, 2 bytes, LSB first) — VSYS voltage
+  1: Temperature (signed 0.1 °C, 2 bytes, MSB first)
+  2: Analog Input (unsigned 0.01 V, 2 bytes, MSB first) — VSYS voltage
 
 Reference: https://developers.mydevices.com/cayenne/docs/lora/
+
+Multi-byte values are big-endian (MSB first), as the LPP spec and TTN's
+built-in CayenneLPP formatter expect. Sending LSB first makes 36.5 °C decode
+as 2790.5 °C.
 """
 
 # Channel IDs
@@ -45,16 +49,16 @@ def encode_readings(temperature_c, voltage_v=None):
     # Channel 1: temperature (always present)
     buf.append(CH_TEMPERATURE)
     buf.append(LPP_TEMPERATURE)
-    buf.append(t_raw & 0xFF)
     buf.append((t_raw >> 8) & 0xFF)
+    buf.append(t_raw & 0xFF)
 
     # Channel 2: voltage (skipped if unavailable)
     if voltage_v is not None:
         v_raw = _pack_unsigned(int(round(voltage_v * 100)))
         buf.append(CH_VOLTAGE)
         buf.append(LPP_ANALOG_INPUT)
-        buf.append(v_raw & 0xFF)
         buf.append((v_raw >> 8) & 0xFF)
+        buf.append(v_raw & 0xFF)
 
     return buf.hex().upper()
 
