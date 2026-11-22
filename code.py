@@ -118,7 +118,7 @@ def _deep_sleep(seconds):
     (the behaviour is the same, the power saving is not).
     """
     import alarm
-    print(f"[power] deep sleep {seconds}s")
+    print(f"[power] deep sleep {seconds:.1f}s")
     wake = alarm.time.TimeAlarm(monotonic_time=time.monotonic() + seconds)
     alarm.exit_and_deep_sleep_until_alarms(wake)
 
@@ -228,12 +228,17 @@ def _uplink_once(lora):
     return True
 
 
-def _after_deep_sleep(period, appkey, joineui):
+def _after_deep_sleep(period, appkey, joineui, started_ns):
     """Wake path of deep_sleep mode: uplink with the E5's existing session.
 
     Wi-Fi came up again with the firmware's boot; switch it off first. If the
     uplink fails (the E5 lost its session, e.g. it browned out), fall back to
     the full init + join and retry once before sleeping again.
+
+    The time this run took is subtracted from the next sleep, so the period
+    stays at LORA_UPLINK_PERIOD_SECONDS. The boot before code.py (including
+    the firmware's Wi-Fi reconnect) can't be measured here and still adds a
+    few seconds per cycle.
     """
     _wifi_off()
     lora = LoraE5(_new_uart(), debug=True)
@@ -241,17 +246,19 @@ def _after_deep_sleep(period, appkey, joineui):
         _init_until_ok(lora, appkey, joineui)
         _join_or_reset(lora)
         _uplink_once(lora)
-    _deep_sleep(period)
+    elapsed_s = (time.monotonic_ns() - started_ns) / 1e9
+    _deep_sleep(max(1, period - elapsed_s))
 
 
 def main():
+    started_ns = time.monotonic_ns()
     mode = config.power_mode()
     joineui = config.joineui()
     appkey = config.appkey()
     period = config.uplink_period_seconds()
 
     if mode == "deep_sleep" and _woke_from_deep_sleep():
-        _after_deep_sleep(period, appkey, joineui)
+        _after_deep_sleep(period, appkey, joineui, started_ns)
         return  # not reached: deep sleep restarts code.py
 
     _wait_for_wifi(None if mode == "always_on" else WIFI_WAIT_S)
@@ -280,13 +287,26 @@ def main():
         _join_or_reset(lora)
 
         # Uplink loop. Any failure drops us back to the join cycle.
-        while _uplink_once(lora):
+        # Uplinks run on a fixed schedule: the time spent sending (RX windows,
+        # E5 sleep/wake) comes out of the period instead of being added to it,
+        # which had stretched 300 s to ~312 s. Integer nanoseconds, because
+        # CircuitPython's float monotonic() loses resolution as uptime grows.
+        next_ns = time.monotonic_ns()
+        while True:
+            next_ns += period * 1_000_000_000
+            if not _uplink_once(lora):
+                break
             if window_ends is not None and time.monotonic() >= window_ends:
                 window_ends = None
                 _wifi_off()
+            left_ns = next_ns - time.monotonic_ns()
+            if left_ns < 0:
+                # Fell behind (e.g. a slow send): start a fresh schedule.
+                next_ns = time.monotonic_ns()
+                left_ns = 0
             if mode == "deep_sleep" and window_ends is None:
-                _deep_sleep(period)
-            _sleep(period)
+                _deep_sleep(max(1, left_ns / 1e9))
+            _sleep(left_ns / 1e9)
 
 
 main()
