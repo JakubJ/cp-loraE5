@@ -26,6 +26,7 @@ def main():
     ap.add_argument("--quiet", action="store_true",
                     help="don't print the title on each reconnect")
     args = ap.parse_args()
+    r.fix_stdout()
 
     pw = args.password or r.read_password(args.host)
     end_at = None if args.seconds == 0 else time.monotonic() + args.seconds

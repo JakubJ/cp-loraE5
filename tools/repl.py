@@ -145,54 +145,23 @@ def send_text(sock, text):
     send_frame(sock, text.encode())
 
 
+def fix_stdout():
+    """Keep a narrow console encoding from crashing the tool.
+
+    CP's window-title frames carry an emoji (U+1F40D); on a Windows cp1252
+    console sys.stdout.write() raises UnicodeEncodeError on it. Replace
+    unencodable characters instead.
+    """
+    try:
+        sys.stdout.reconfigure(errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
+
 def render(payload):
     """Render a TEXT-frame payload: keep ANSI, drop \\r (we re-add via \\n)."""
     sys.stdout.write(payload.decode("utf-8", errors="replace").replace("\r", ""))
     sys.stdout.flush()
-
-
-def send_then_drain(sock, send_specs, total_seconds):
-    """Connect, send each command immediately after handshake, read until EOF or
-    deadline. Each spec is (label, payload_bytes_or_str).
-
-    CP closes after each response; we reopen for each command.
-    """
-    end_at = time.monotonic() + total_seconds
-    for label, payload in send_specs:
-        if time.monotonic() >= end_at:
-            break
-        try:
-            sock = open_ws(args_host_placeholder := os.environ.get("PICO_HOST", "pico.local"),
-                           read_password(args_host_placeholder))
-        except Exception as e:
-            print(f"[repl] {label}: {e}", flush=True)
-            continue
-        print(f"[repl] >>> {label}", flush=True)
-        if isinstance(payload, str):
-            send_text(sock, payload)
-        else:
-            send_frame(sock, payload)
-        deadline = min(end_at, time.monotonic() + 6.0)
-        while time.monotonic() < deadline:
-            sock.settimeout(0.6)
-            try:
-                f = read_frame(sock)
-            except (socket.timeout, OSError):
-                break
-            if f is None:
-                break
-            fin, op, data = f
-            if op == 0x9:  # PING
-                send_frame(sock, data, opcode=0xA)
-                continue
-            if op == 0x8:  # CLOSE
-                break
-            if op == 0x1:
-                render(data)
-        try:
-            sock.close()
-        except Exception:
-            pass
 
 
 def main():
@@ -210,6 +179,7 @@ def main():
     ap.add_argument("--reload", action="store_true",
                     help="Send Ctrl-D (reload code.py).")
     args = ap.parse_args()
+    fix_stdout()
 
     pw = args.password or read_password(args.host)
     host = args.host
