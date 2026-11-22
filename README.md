@@ -85,8 +85,9 @@ Console: https://console.thethingsnetwork.org/
 1. **Applications → + Create application** (tenant: EU1 for Europe).
 2. **End devices → + Register end device → Manually**:
    - Activation: **Over-the-air activation (OTAA)**
-   - LoRaWAN version: **MAC V1.0.2**
-   - Regional Parameters: **PHY V1.0.2 REV B**
+   - LoRaWAN version: **MAC V1.0.3** (the E5 firmware 4.0.11 answers
+     `AT+LW=VER` with `V103`)
+   - Regional Parameters: **RP001 Regional Parameters 1.0.3 revision A**
    - **DevEUI**: paste the value you put in `settings.toml` (matches the E5)
    - **JoinEUI**: matches `LORA_JOINEUI` in `settings.toml`
    - **AppKey**: matches `LORA_APPKEY` in `settings.toml`
@@ -157,8 +158,12 @@ lib/                 # CircuitPython libraries — currently empty
 | Data rate | DR5 = SF7BW125 (`AT+DR=5`) |
 | Period | 5 min |
 | Payload | 4 bytes Cayenne LPP (temperature only; 8 with voltage) |
-| Airtime / uplink | ~0.06 s |
-| **Airtime / day** | **~17 s** (TTN fair-use cap = 30 s/24 h ✓) |
+| Airtime / uplink | 51.5 ms (TTN `consumed_airtime`, measured) |
+| **Airtime / day** | **~15 s** (TTN fair-use cap = 30 s/24 h ✓) |
+
+Joins are extra and expensive: the E5 sends join-requests at SF11/SF12
+(0.8–1.5 s each) regardless of `AT+DR=5`, so every reboot or rejoin costs as
+much as ~29 uplinks. The headroom is roughly 10 joins per 24 h.
 
 **Do not** lift ADR or shorten the period without re-checking airtime. SF12
 at 5 min would burn ~432 s/day — 14× over the cap.
@@ -178,11 +183,10 @@ A mismatch prints a `WARNING` instead, so an unexpected spreading factor shows
 up in the REPL rather than silently burning airtime. The check is non-fatal —
 a firmware that answers in an unexpected shape will not stop the node joining.
 
-> **Still unconfirmed on hardware.** The `AT+DR=5` command and the read-back
-> were written against the AT command spec but have never run against a real
-> module, because the E5 was not yet wired. Watch that line on first boot: if
-> it warns, or the reported value is not DR5/SF7, the airtime figures above do
-> not hold.
+> **Verified on hardware** (E5 firmware 4.0.11, 2026-11-22): `AT+DR` answers
+> `+DR: EU868 DR5  SF7  BW125K`, boot logs `data rate confirmed: DR5`, and TTN
+> shows uplinks at SF7BW125. If a boot ever warns instead, the airtime figures
+> above do not hold.
 
 ## Gotchas
 
@@ -209,8 +213,8 @@ a firmware that answers in an unexpected shape will not stop the node joining.
   Use the Web Workflow, or boot into safe mode to get the drive back.
 - **`AT+MSGHEX` vs `AT+CMSGHEX`**: unconfirmed vs confirmed. This project
   uses unconfirmed; confirmed is for actuators where you need acks.
-- **LoRa-E5 echoes commands by default**; we send `ATE0` once at boot to
-  silence echo.
+- **`ATE0` is not supported** on E5 firmware 4.0.11 (`+AT: ERROR(-11)`); the
+  module doesn't echo anyway, so the two retries logged at boot are harmless.
 - **Frame counter resets on power-cycle.** The TTN console may briefly
   reject uplinks after a reboot — wait a second frame.
 
