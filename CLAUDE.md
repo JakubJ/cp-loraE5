@@ -21,6 +21,11 @@ Never mix them up:
   Stdlib is tiny — no `pathlib`, no `typing`, no `dataclasses`. Only
   `microcontroller`, `wifi`, `board`, `busio`, `time` are used today. `src/` has
   an `__init__.py` so `from src.lora_e5 import LoraE5` works on-device.
+  Builtins differ from CPython too: `bytes.decode()` takes **no keyword
+  arguments** and ignores a positional `"replace"` (it still raises
+  `UnicodeError`) — use `_to_text()` in `src/lora_e5.py`, never
+  `decode(..., errors=...)`. Code that runs fine under CPython can still crash
+  on-device.
 - **`tools/*.py`** run **on the host** under CPython 3. Deliberately
   **stdlib-only, zero third-party deps** — `tools/repl.py` hand-rolls a
   WebSocket client because `websockets` and `websocket-client` both choke on the
@@ -41,11 +46,26 @@ python3 tools/repl.py --send 'print(1+1)'    # one-shot REPL command
 ```
 
 All host tools default to host `pico.local`, overridable with `--host` or
-`$PICO_HOST`. They read `CIRCUITPY_WEB_API_PASSWORD` from the **local**
-`settings.toml`, else prompt.
+`$PICO_HOST`. In practice `pico.local` does not resolve: the board advertises
+itself as `cpy-<last 6 MAC hex>` (e.g. `cpy-b0ee9a`) and mDNS often doesn't
+cross the network anyway, so pass the IP. `GET /cp/version.json` needs no auth
+and confirms which board is at an address. The tools read
+`CIRCUITPY_WEB_API_PASSWORD` from the **local** `settings.toml`, else prompt;
+a 401 means the board's copy has a different password.
 
 Typical loop: edit → `deploy.py` → `watch.py` (the Pico auto-reloads ~3 s after
-an upload, so `watch.py` catches the fresh boot banner).
+an upload, so `watch.py` catches the fresh boot banner). Auto-reload only
+happens while `code.py` is running or finished — if the board is sitting at the
+`>>>` prompt (the REPL title says `REPL` instead of `code.py`, e.g. after a
+crash), run `repl.py --reload` after deploying. After a crash,
+`repl.py --send 'import supervisor;print(supervisor.get_previous_traceback())'`
+shows the traceback that `watch.py` missed.
+
+`repl.py --send` types into the REPL; while `code.py` runs, send `$'\x03'`
+(Ctrl-C) first. Multi-line input gets mangled by REPL auto-indent — wrap it in
+`exec("...")`, and avoid `\r\n` escapes inside it (use `bytes((13, 10))`).
+Output stops ~0.4 s after the device goes quiet, so long `time.sleep()` calls
+in a `--send` lose their output; print progress while waiting.
 
 ## settings.toml has three consumers
 
@@ -65,9 +85,25 @@ One gitignored file at the CIRCUITPY root, read by three different things:
    regex over the repo-local copy.
 
 **`deploy.py` never uploads `settings.toml`** (`DEFAULT_FILES` is `code.py`,
-`boot.py`, `src/*.py`) — that's deliberate; secrets go over USB once.
+`boot.py`, `src/*.py`) — that's deliberate; secrets go over USB once. Once the
+board already has the right web password it can also be PUT to
+`/fs/settings.toml`, but only when the user explicitly asks.
 **Editing it requires a hard power-cycle**; a soft reload silently keeps the old
-values, both in firmware and in the config cache.
+values, both in firmware and in the config cache. `microcontroller.reset()` from
+the REPL is **not** a reliable substitute: on the Pico 2 W the board once
+dropped off the network after it and only came back after the user unplugged
+it. Ask the user to power-cycle instead.
+
+`LORA_DEVEUI` is only printed in the boot banner — it is never written to the
+module, which always uses its factory DevEUI (`AT+ID=DevEui`). TTN must be
+registered with the module's value; keep the setting equal to it so the banner
+doesn't lie.
+
+USB recovery: a drive with only `INDEX.HTM` and `INFO_UF2.TXT` is the RP2350
+**BOOTSEL** bootloader, not CIRCUITPY (BOOTSEL was held at plug-in) — copying
+files there does nothing. To get CIRCUITPY back while `boot.py` hides it, use
+the USB serial REPL: `microcontroller.on_next_reset(microcontroller.RunMode.SAFE_MODE)`
+then `microcontroller.reset()`.
 
 ## Web Workflow auth quirk
 
@@ -108,8 +144,7 @@ On CP 10.2.1, `microcontroller.watchdog` with `mode=RESET` fires immediately on
 some boot sequences regardless of timeout, producing a reset loop. `LoraE5`
 still accepts a `watchdog=` kwarg and has a `_feed()` no-op purely for
 compatibility with the older call sites. Do not re-enable it without testing on
-hardware. (The `code.py` module docstring still describes the old watchdog
-behaviour and is stale relative to `main()`.)
+hardware.
 
 ## Duty-cycle budget is a hard constraint
 
@@ -126,22 +161,52 @@ required, because selecting a band resets the DR to the band default and ADR
 lets the network move it again. It then reads the value back with
 `get_data_rate()` and logs a WARNING on mismatch.
 
-**Unverified on hardware:** the `AT+DR=5` write and the read-back were written
-from the AT spec and have never run against a real module. `get_data_rate()`
-returns `None` rather than raising on an unexpected response, so a format
-surprise degrades to a warning instead of blocking the join — but if the first
-real boot warns, treat the airtime budget as invalid until it is sorted.
+**Verified on hardware** (E5 firmware 4.0.11, 2026-11-22): `AT+DR` answers
+`+DR: DR5` then `+DR: EU868 DR5  SF7  BW125K`, and boot logs
+`[init] data rate confirmed: DR5`. `get_data_rate()` still returns `None`
+rather than raising on an unexpected response, so a different firmware degrades
+to a warning instead of blocking the join — if a boot ever warns, treat the
+airtime budget as invalid until it is sorted.
 
 ## LoRa-E5 driver notes
 
 - `AT+MSGHEX` (unconfirmed) is what we use; `AT+CMSGHEX` (confirmed) exists in
   `send_hex(confirmed=True)` but costs downlink airtime — actuators only.
-- `ATE0` at init silences command echo; `_send_cmd` still tolerates an echoed
-  line, and retries 3× before raising `ATError`.
-- `join()` and `send_hex()` bypass `_send_cmd` because they wait on unsolicited
-  `+JOIN:` / `Done` / `+CMSGERR` events rather than a plain `OK`.
+- **Reply format (firmware 4.0.11, seen on hardware):** there is no bare `OK`.
+  Every reply is `+<NAME>: ...` where `<NAME>` is the command without `AT+`
+  (`AT` → `+AT: OK`, `AT+DR=EU868` → `+DR: EU868`, `AT+MODE=LWOTAA` →
+  `+MODE: LWOTAA`), and failures are `+<NAME>: ERROR(<n>)`, not `+ERR`.
+  `_send_cmd` derives the expected prefix via `_reply_prefix()`, detects errors
+  via `_is_error()`, and keeps reading ~0.2 s after a match because some
+  commands (e.g. `AT+DR`) reply with several lines. The Seeed AT spec PDF
+  describes an older format — trust the module over the PDF.
+- `ATE0` is **not supported** on 4.0.11 (`+AT: ERROR(-11)`, so every boot logs
+  two retries); `init()` swallows that and the module doesn't echo anyway.
+  `_send_cmd` still tolerates an echoed line, and retries 3× before raising
+  `ATError`.
+- `join()` and `send_hex()` bypass `_send_cmd` because they wait on
+  multi-line event streams. A join prints `+JOIN: Start`, `NORMAL`, then
+  `Network joined` + `NetID ... DevAddr ...` or `Join failed`, and always ends
+  with `+JOIN: Done`. An uplink prints `+MSGHEX: Start`, optional
+  `FPENDING`/`RXWIN1, RSSI ..., SNR ...`, then `+MSGHEX: Done`. Both must read
+  through to their own `Done`: `join()` once returned at `Network joined`, and
+  the leftover `+JOIN: Done` made `send_hex()` report success before the
+  uplink finished. `send_hex()` also drains the UART first and ignores lines
+  without its own `+MSGHEX:`/`+CMSGHEX:` prefix.
+- The first join attempt after boot has so far always failed and the second
+  (after the 30 s backoff) succeeded. Not yet understood; harmless for now.
 - `set_region()` and `set_data_rate()` both emit `AT+DR`; the argument type is
   what distinguishes them. Never "simplify" them into one call.
-- The Cayenne LPP voltage channel (ch 2) is **omitted** when
+
+## Cayenne LPP payload
+
+- Multi-byte values are **big-endian** (MSB first). TTN's built-in
+  `CayenneLPP` uplink formatter (Console → Application → Payload formatters)
+  decodes them; LSB-first turned 36.5 °C into 2790.5 °C. Reference vector:
+  38.8 °C → `01 67 01 84` → `{"temperature_1": 38.8}`.
+- The voltage channel (ch 2) is **omitted** when
   `microcontroller.cpu.voltage` is `None`, which is the current RP2350 case —
   payloads are 4 bytes, not 8. Keep both paths working.
+- The encoder is pure Python and runs under CPython:
+  `python -c "import sys; sys.path.insert(0, 'src'); from cayennelpp import encode_readings as e; print(e(38.8))"`
+  — check byte order there before deploying.
