@@ -148,11 +148,22 @@ hardware.
 
 ## Duty-cycle budget is a hard constraint
 
-EU868 band + ADR off, 4-byte payload, 5-minute period ≈ 17 s airtime/day
-against TTN's 30 s/24 h fair-use cap — **assuming SF7**.
+EU868 band + ADR off, 4-byte payload, 5-minute period: TTN reports
+`consumed_airtime` 51.5 ms per uplink at SF7, so 288 uplinks ≈ 15 s/day against
+TTN's 30 s/24 h fair-use cap — **assuming SF7**.
 `src/config.py` refuses a period below 30 s. Raising the rate, enabling ADR, or
 letting the spreading factor drift up blows the budget (SF12 at 5 min is ~14×
 over). Re-check airtime before touching `REGION`, `set_adr`, or the period.
+
+**Joins are not covered by that figure and are expensive.** `AT+DR=5` only
+applies to data uplinks; the E5 picks the join data rate itself and was seen
+sending join-requests at **SF12 (1.48 s airtime) and SF11 (0.82 s)**. One join
+costs as much as ~29 uplinks, so the ~15 s of headroom is about 10 joins per
+24 h. Every reboot, deploy, `repl.py --reload` and every break out of the uplink
+loop to rejoin costs one join, or more if attempts fail. On 2026-11-22 a
+debugging session spent ~22 s on 16 joins in a single afternoon. Don't restart
+the device in a loop to reproduce something. Batch deploys, and budget joins
+explicitly when testing on hardware.
 
 `AT+DR` is overloaded on the LoRa-E5 — `AT+DR=EU868` sets the *band*,
 `AT+DR=5` sets the *data rate*. `_init_lora` sends both, in the order
@@ -193,8 +204,25 @@ airtime budget as invalid until it is sorted.
   the leftover `+JOIN: Done` made `send_hex()` report success before the
   uplink finished. `send_hex()` also drains the UART first and ignores lines
   without its own `+MSGHEX:`/`+CMSGHEX:` prefix.
-- The first join attempt after boot has so far always failed and the second
-  (after the 30 s backoff) succeeded. Not yet understood; harmless for now.
+- **Occasional `+JOIN: Join failed` is a gateway fault, not ours.** Diagnosed
+  on 2026-11-22 from TTN Live data: the network accepted every join-request
+  (`js.join.accept`), but on the failures the nearby gateway
+  `eui-3133303720005200` refused to transmit the join-accept
+  (`ns.down.transmission.fail`, result `TOO_EARLY`). All three `TOO_EARLY`s hit
+  while that gateway's 32-bit µs concentrator `timestamp` was within the last
+  ~128 s (2^27 µs) before it wraps at 2^32 (every ~71.6 min); all 12 joins
+  through it outside that window succeeded. That points to wrap handling in the
+  gateway's packet forwarder. One more failure (DevNonce 9F73) had no `tx.fail`
+  event and is unexplained. The window is ~3 % of the time, so it's rare in
+  normal use; the existing 30/60/120 s backoff gets past it by the third
+  attempt at the latest. The real fix is on the gateway (forwarder/firmware
+  update or Basic Station, plus NTP — its clock was also ~56 s off). Earlier
+  "the first join always fails" was a small-sample artefact (3 of 14).
+- To diagnose join problems, use TTN Console → device → Live data, not the
+  device: the REPL only ever shows `Join failed`. Look for `js.join.accept`
+  (network said yes), `ns.down.transmission.fail` + `result` (gateway refused),
+  `ns.up.join.cluster.fail` `mic_mismatch` (wrong AppKey). Compare each
+  gateway's `rx_metadata.timestamp` with 2^32 = 4 294 967 296.
 - `set_region()` and `set_data_rate()` both emit `AT+DR`; the argument type is
   what distinguishes them. Never "simplify" them into one call.
 
