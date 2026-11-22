@@ -7,7 +7,11 @@ Usage:
 Defaults:
   --host     pico.local (overridable via PICO_HOST env var)
   --password read from local settings.toml (CIRCUITPY_WEB_API_PASSWORD), or prompt
-  --files    code.py, boot.py, plus all src/*.py
+  --files    all src/*.py, boot.py, then code.py
+
+code.py always goes last, whatever order --files gives: every upload can
+trigger an auto-reload, and a new code.py that runs against old modules
+crashes to the >>> prompt, where later uploads no longer reload it.
 
 Examples:
     python3 tools/deploy.py                            # default set, default host
@@ -27,9 +31,14 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_FILES = ["code.py", "boot.py"] + sorted(
-    str(p.relative_to(ROOT)) for p in (ROOT / "src").glob("*.py")
-)
+DEFAULT_FILES = sorted(
+    str(p.relative_to(ROOT)).replace(os.sep, "/") for p in (ROOT / "src").glob("*.py")
+) + ["boot.py", "code.py"]
+
+
+def upload_order(files):
+    """Same files, with code.py moved to the end (stable for the rest)."""
+    return sorted(files, key=lambda f: Path(f).as_posix() == "code.py")
 
 # CircuitPython Web Workflow auth is quirky (see web_workflow.c around line 363):
 #   1. At boot the firmware base64-encodes ":" + password into _api_password.
@@ -123,6 +132,13 @@ def upload(host, password, local_path, remote_path=None):
         sys.exit(f"upload failed: HTTP {e.code} {e.reason} for {remote_path}")
     except urllib.error.URLError as e:
         sys.exit(f"upload failed: {e.reason} for {remote_path}")
+    except OSError as e:
+        # Connection reset / timeout mid-transfer: the file on the board may be
+        # truncated, and the files after it were not sent at all.
+        sys.exit(
+            f"upload failed: {type(e).__name__}: {e} for {remote_path}. "
+            f"The board may hold a partial {remote_path}; re-run the deploy."
+        )
     print(f"  uploaded {remote_path} ({len(data):>5} bytes)")
 
 
@@ -193,7 +209,7 @@ def main():
     )
     args = ap.parse_args()
 
-    files = args.files or DEFAULT_FILES
+    files = upload_order(args.files or DEFAULT_FILES)
     missing = [f for f in files if not (ROOT / f).exists()]
     if missing:
         sys.exit(f"missing local files: {missing}")

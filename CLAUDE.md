@@ -53,6 +53,16 @@ and confirms which board is at an address. The tools read
 `CIRCUITPY_WEB_API_PASSWORD` from the **local** `settings.toml`, else prompt;
 a 401 means the board's copy has a different password.
 
+`deploy.py` always uploads `code.py` last: each PUT can trigger an
+auto-reload, and a new `code.py` running against old `src/` modules crashes to
+`>>>`, where later uploads no longer reload it (seen on 2026-11-22 after a
+connection reset mid-deploy). A failed upload exits naming the file — re-run
+the deploy, the file on the board may be truncated.
+
+The E5 echoes the full AppKey in `+KEY: APPKEY ...`; the driver's debug output
+passes every reply through `_redact()`. Keep it that way for any new print of
+module replies — the REPL is readable by anyone with the web password.
+
 Typical loop: edit → `deploy.py` → `watch.py` (the Pico auto-reloads ~3 s after
 an upload, so `watch.py` catches the fresh boot banner). Auto-reload only
 happens while `code.py` is running or finished — if the board is sitting at the
@@ -160,8 +170,9 @@ RP2350 ~20, E5 ~6), while an uplink costs < 0.01 mAh. Three levers:
   Never make the wake path join: a join per wake (SF12) would burn the daily
   airtime in about an hour. A failed uplink there falls back to init + join.
 
-Open questions for the first hardware test: does `AT+LOWPOWER` on 4.0.11
-answer `+LOWPOWER: SLEEP` and keep the session; does GP0 float when the Pico
+**Verified on hardware** (2026-11-22, `always_on`): `AT+LOWPOWER` on 4.0.11
+answers `+LOWPOWER: SLEEP`, and the next uplink after the throwaway-`AT` wake
+goes through without a rejoin. Still open: does GP0 float when the Pico
 deep-sleeps and wake the E5; how much the firmware's Wi-Fi reconnect on every
 deep-sleep wake costs (it runs before `code.py`; dropping
 `CIRCUITPY_WIFI_SSID` would avoid it but also the service window). While USB

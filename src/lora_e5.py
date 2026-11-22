@@ -40,6 +40,19 @@ def _reply_prefix(cmd):
     return "+" + name
 
 
+def _redact(text):
+    """Hide key material in a reply before it is printed.
+
+    The E5 echoes the full AppKey (`+KEY: APPKEY <32 hex>`), and the debug log
+    is readable by anyone with the Web Workflow password.
+    """
+    if text.startswith("+KEY:"):
+        head, _, value = text.rpartition(" ")
+        if len(value) >= 8:
+            return f"{head} {value[:4]}...{value[-4:]}"
+    return text
+
+
 def _is_error(text):
     """E5 4.0.x reports `+<NAME>: ERROR(<n>)`; older docs show `+ERR`."""
     return "ERROR(" in text or text.startswith("+ERR")
@@ -122,7 +135,7 @@ class LoraE5:
                     break
                 text = _to_text(line)
                 if self._debug:
-                    print("<<", text)
+                    print("<<", _redact(text))
                 if not text:
                     continue
                 lines.append(text)
@@ -149,7 +162,7 @@ class LoraE5:
                 return lines
             text = _to_text(line)
             if self._debug:
-                print("<<", text)
+                print("<<", _redact(text))
             if text:
                 lines.append(text)
 
@@ -302,7 +315,7 @@ class LoraE5:
             if not text:
                 continue
             if self._debug or not text.startswith("+JOIN:"):
-                print("<<", text)
+                print("<<", _redact(text))
             if "Network joined" in text:
                 joined = True
             elif "Join failed" in text or _is_error(text):
@@ -337,7 +350,7 @@ class LoraE5:
             if not text:
                 continue
             if self._debug or "Done" not in text:
-                print("<<", text)
+                print("<<", _redact(text))
             if not text.startswith(prefix):
                 continue  # not a reply to this command
             if _is_error(text) or "Please join network first" in text:

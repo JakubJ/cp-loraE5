@@ -213,10 +213,11 @@ To deploy or watch logs in `wifi_window` / `deep_sleep`, power-cycle the board
 and use the 10-minute window (every power-cycle costs one join). Switching
 modes means editing `settings.toml`, so the usual hard power-cycle applies.
 
-> **Not yet verified on hardware.** Open points: whether E5 firmware 4.0.11
-> accepts `AT+LOWPOWER` and keeps the session, whether the Pico's UART pin
-> wakes the E5 during deep sleep, and what the firmware's Wi-Fi reconnect on
-> every deep-sleep wake costs. While USB is connected to a computer,
+> **Partly verified on hardware.** E5 sleep works on firmware 4.0.11: the
+> module answers `+LOWPOWER: SLEEP` and the next uplink goes through without a
+> rejoin. `wifi_window` and `deep_sleep` have not run yet. Open points:
+> whether the Pico's UART pin wakes the E5 during deep sleep, and what the
+> firmware's Wi-Fi reconnect on every deep-sleep wake costs. While USB is connected to a computer,
 > CircuitPython only *simulates* deep sleep, so measure the real current with
 > the board powered through `VSYS`.
 
