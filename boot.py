@@ -1,8 +1,8 @@
 # Runs once at hard reset, before code.py.
 #
-# There is no networking to do here: the CircuitPython firmware brings up Wi-Fi
-# from settings.toml before code.py runs, which is why code.py only waits on
-# wifi.radio.connected and never calls wifi.radio.connect().
+# There is no networking to do here: with CIRCUITPY_WIFI_SSID in settings.toml
+# the CircuitPython firmware brings up Wi-Fi itself, and otherwise code.py
+# connects when it needs to (see code.py, Wi-Fi).
 #
 # The one job of this file is to hand the filesystem to CircuitPython and the
 # Web Workflow. While the USB mass-storage drive is enabled the host owns the

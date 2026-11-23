@@ -2,7 +2,7 @@
 
 Channel assignments (LoRaWAN port 1):
   1: Temperature (signed 0.1 °C, 2 bytes, MSB first)
-  2: Analog Input (unsigned 0.01 V, 2 bytes, MSB first) — VSYS voltage
+  2: Analog Input (unsigned 0.01 V, 2 bytes, MSB first) — battery voltage
 
 Reference: https://developers.mydevices.com/cayenne/docs/lora/
 
@@ -37,20 +37,24 @@ def _pack_unsigned(value):
 def encode_readings(temperature_c, voltage_v=None):
     """Returns the Cayenne LPP payload as a hex string ready for AT+MSGHEX.
 
-    `voltage_v` may be None (e.g. RP2350 doesn't expose cpu.voltage); in that
-    case the voltage channel is omitted and the payload contains only the
-    temperature channel.
+    Either reading may be None (no battery sense wired, or a build whose
+    cpu.temperature returns None); that channel is then omitted. 4 bytes per
+    channel present.
 
-    Raises ValueError if either reading is out of representable range.
+    Raises ValueError if both readings are None or either is out of
+    representable range.
     """
-    t_raw = _pack_signed(int(round(temperature_c * 10)))
+    if temperature_c is None and voltage_v is None:
+        raise ValueError("nothing to encode: temperature and voltage are both None")
 
     buf = bytearray()
-    # Channel 1: temperature (always present)
-    buf.append(CH_TEMPERATURE)
-    buf.append(LPP_TEMPERATURE)
-    buf.append((t_raw >> 8) & 0xFF)
-    buf.append(t_raw & 0xFF)
+    # Channel 1: temperature
+    if temperature_c is not None:
+        t_raw = _pack_signed(int(round(temperature_c * 10)))
+        buf.append(CH_TEMPERATURE)
+        buf.append(LPP_TEMPERATURE)
+        buf.append((t_raw >> 8) & 0xFF)
+        buf.append(t_raw & 0xFF)
 
     # Channel 2: voltage (skipped if unavailable)
     if voltage_v is not None:
@@ -67,3 +71,4 @@ if __name__ == "__main__":
     # Quick sanity check when running under CP.
     print(encode_readings(42.5, 3.30))      # both channels -> 8 bytes
     print(encode_readings(42.5, None))      # temperature only -> 4 bytes
+    print(encode_readings(None, 3.70))      # voltage only -> 4 bytes

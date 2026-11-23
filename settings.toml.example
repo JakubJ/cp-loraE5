@@ -1,12 +1,18 @@
 # Copy to settings.toml on the CIRCUITPY drive and fill in real values.
 # settings.toml is gitignored — NEVER commit your real secrets.
 #
-# After editing settings.toml you must HARD-RESET the Pico (power-cycle);
+# After editing settings.toml you must HARD-RESET the board (power-cycle);
 # soft reload silently ignores changes.
 
-# --- Wi-Fi (used by the built-in Adafruit Web Workflow) ---
+# --- Wi-Fi ---
+# Either CIRCUITPY_WIFI_* (the firmware connects at every boot — including
+# every deep-sleep wake — and starts the Web Workflow), or LORA_WIFI_* (only
+# code.py connects, for the power-on window and maintenance windows; whether
+# the Web Workflow then serves is not yet verified — docs/bringup-esp32s3.md).
 CIRCUITPY_WIFI_SSID = "your-wifi-ssid"
 CIRCUITPY_WIFI_PASSWORD = "your-wifi-password"
+# LORA_WIFI_SSID = "your-wifi-ssid"
+# LORA_WIFI_PASSWORD = "your-wifi-password"
 
 # --- Web Workflow editor (HTTP Basic Auth) ---
 # Pick a strong password. This protects file uploads over HTTP, so LAN-only.
@@ -23,10 +29,20 @@ LORA_JOINEUI = "0000000000000000"
 # this file. AT+KEY=APPKEY,"<this-value>" is sent to the LoRa-E5 at boot.
 LORA_APPKEY = "00112233445566778899AABBCCDDEEFF"
 
-# --- Power (see code.py docstring) ---
+# --- Power (see README, Power consumption) ---
 # always_on   = Wi-Fi + Web Workflow always up (default)
-# wifi_window = Wi-Fi up 10 min after power-on, then off until next power-cycle
-# deep_sleep  = as wifi_window, then the Pico deep-sleeps between uplinks
-#               (needs the `alarm` module; CircuitPython 10.3.2 for the
-#               Pico 2 W has none, so it behaves like wifi_window there)
+# wifi_window = Wi-Fi up 10 min after power-on and during maintenance
+#               windows (TTN downlink on FPort 10), otherwise off
+# deep_sleep  = as wifi_window, and the board deep-sleeps between uplinks
+#               (needs the `alarm` module: yes on the ESP32-S3; CircuitPython
+#               10.3.2 for the Pico 2 W has none, so it behaves like
+#               wifi_window there)
 LORA_POWER_MODE = "always_on"
+
+# --- Board overrides (optional; defaults per board in src/board_hw.py) ---
+# Pins are microcontroller.pin names. XIAO ESP32-S3: UART GPIO1/GPIO2,
+# battery sense GPIO4 through a 1:2 divider.
+# LORA_UART_TX = "GPIO1"
+# LORA_UART_RX = "GPIO2"
+# LORA_BATTERY_PIN = "GPIO4"      # "" = no battery channel
+# LORA_BATTERY_DIVIDER = "2.0"    # V_battery / V_pin

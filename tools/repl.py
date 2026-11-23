@@ -9,7 +9,7 @@ Uses raw sockets + manual WebSocket frame parsing because:
 
 A 30-line raw WS client is more reliable than fighting both libraries.
 
-CP WS lifecycle (10.2.1, Pico 2W):
+CP WS lifecycle (seen on 10.2.1/10.3.2, Pico 2 W):
   - Server sends the window-title as a sequence of small text frames (OSC).
   - Then it idles for ~0.4s. If we don't send anything, server closes.
   - If we send a frame (e.g. `print(1+1)\\r`), server echoes char-by-char

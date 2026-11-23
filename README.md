@@ -1,141 +1,239 @@
-# cp-loraE5 — Pico 2W + LoRa-E5 mini → The Things Network
+# cp-loraE5 — XIAO ESP32-S3 + LoRa-E5 mini → The Things Network
 
-Standalone LoRaWAN sensor node. A **Raspberry Pi Pico 2W** (CircuitPython 10.x)
-reads its own die temperature every five minutes and uplinks it over a **Seeed
-LoRa-E5 mini** on UART to **The Things Network v3** (Cayenne LPP payload). It
-also attempts a supply-voltage reading, but `cpu.voltage` returns `None` on
-RP2350, so that channel is currently omitted from the payload.
+Battery-powered LoRaWAN sensor node. A **Seeed XIAO ESP32-S3 Plus**
+(CircuitPython 10.x) wakes every five minutes, reads its chip temperature and
+battery voltage, and uplinks them over a **Seeed Wio-E5 mini** (LoRa-E5 mini)
+on UART to **The Things Network v3** (Cayenne LPP payload). Between uplinks
+both chips deep-sleep.
 
-Development is **Wi-Fi only**: edit code locally, push to the Pico over the
-built-in Adafruit Web Workflow, watch the REPL over the same workflow's
-WebSocket. No USB *data* connection after the one-time UF2 flash — the cable
-stays plugged in, but only as the 5 V supply for both boards. (The optional
-power-saving modes switch Wi-Fi off after a 10-minute window — see
-[Power consumption](#power-consumption).)
+Development and maintenance are **Wi-Fi only**: push code with the Adafruit
+Web Workflow and watch the REPL over its WebSocket. To save power, Wi-Fi is
+only on for a 10-minute window after power-on, or when a **TTN downlink opens
+a maintenance window** — see [Power](#power-consumption) and
+[Maintenance window](#maintenance-window-via-downlink).
+
+> **Status (2026-11-23): moving from the Pico 2 W to the ESP32-S3, not yet
+> verified on the new board.** The code and the wiring below are written and
+> host-simulated; the hardware bring-up follows
+> [`docs/bringup-esp32s3.md`](docs/bringup-esp32s3.md). Everything marked
+> *verified* below was verified on the Pico 2 W with the same LoRa-E5, TTN
+> application and gateway. The Pico 2 W is still supported
+> ([Legacy](#legacy-raspberry-pi-pico-2-w)).
 
 ## Hardware
 
-- Raspberry Pi **Pico 2W** (RP2350, Wi-Fi)
-- Seeed **LoRa-E5 mini** (LoRaWAN 1.0.3, EU868)
+- Seeed **XIAO ESP32-S3 Plus** (ESP32-S3, 16 MB flash, 8 MB PSRAM, Wi-Fi
+  antenna attached). The plain XIAO ESP32-S3 works too — same CircuitPython
+  build, same pins.
+- Seeed **Wio-E5 mini** (LoRa-E5 mini; LoRaWAN 1.0.3, EU868, AT firmware 4.0.11)
+- 1-cell LiPo with protection circuit (charged by the XIAO over USB-C)
+- 100 kΩ (UART pull-up), 2 × 1 MΩ (battery divider), 100 µF + 2 × 100 nF
 - 4 jumper wires
-- USB cable + 5 V supply — stays connected, powering both boards
 
-### Wiring (Pico 2W ↔ LoRa-E5 mini)
+### Wiring
 
-One USB cable, into the **Pico 2W**. The Pico passes the raw 5 V USB rail out
-on `VBUS`; each board then runs its own regulator for its own 3.3 V demand.
+| XIAO ESP32-S3 Plus | → | Wio-E5 mini / part |
+|---|---|---|
+| `3V3` | → | `3V3` (module rail — **not** `5V`/`VIN`) |
+| `GND` | → | `GND` |
+| `D0` = GPIO1 (UART TX) | → | `RX`, plus 100 kΩ pull-up to 3V3 |
+| `D1` = GPIO2 (UART RX) | ← | `TX` |
+| `D3` = GPIO4 (ADC) | ← | midpoint of 1 MΩ / 1 MΩ from `BAT+` to `GND` |
+| `BAT+` / `BAT−` pads | ← | LiPo |
 
-| Pico 2W pin | Physical | → | LoRa-E5 mini |
-|---|---|---|---|
-| `VBUS` (5 V from USB) | 40 | → | `5V` / `VIN` (regulator input) |
-| `GND` | 38 | → | `GND` |
-| `GP0` (UART0 TX) | 1 | → | `RX` |
-| `GP1` (UART0 RX) | 2 | ← | `TX` |
+Schematic, the reasons for each pin (why not the silkscreen TX/RX on D6/D7,
+why the pull-up, why an external divider) and how to find the E5's 3.3 V pin
+with a meter: [`docs/pinout.md`](docs/pinout.md).
 
-Both sides are 3.3 V logic — **no level shifter**. Cross TX↔RX. The E5 has no
-EN pin to drive; UART is live at reset.
-
-> **Check the E5 supply pin with a meter before applying 5 V.** The board breaks
-> out both a regulator input and the module's 3.3 V rail; 5 V into the latter
-> destroys the STM32WLE5. Procedure in [`docs/pinout.md`](docs/pinout.md).
-
-**Do not plug both USB ports at once.** The E5's USB-C runs through a
-USB-to-UART bridge on the same pins the Pico drives, so a second cable both ties
-two 5 V rails together and puts a competing driver on the UART. The Pico's port
-is also the BOOTSEL and safe-mode recovery path, which is why the cable goes
-there.
-
-Full pin map: [`docs/pinout.md`](docs/pinout.md).
+> **Measure before you wire.** The Wio-E5 mini breaks out its regulator input
+> (~5 V) and its 3.3 V module rail; the XIAO's 3V3 goes to the latter. Never
+> plug the E5's own USB-C while it is wired to the XIAO.
 
 ## First-time setup
 
-### 1. Flash CircuitPython (one-time, manual)
+### 1. Flash CircuitPython
 
-1. Hold **BOOTSEL** on the Pico 2W, plug USB.
-2. The board mounts as `RPI-RP2`.
-3. Drag
-   [`adafruit-circuitpython-raspberry_pi_pico2_w-en_US-10.2.1.uf2`](https://circuitpython.org/board/raspberry_pi_pico2_w/)
-   onto it.
-4. The board reboots as `CIRCUITPY`. One more USB step follows (step 2),
-   then you are on Wi-Fi for good.
+1. Hold **BOOT**, plug the XIAO into USB-C, release BOOT (ROM download mode).
+2. Open <https://circuitpython.org/board/seeed_xiao_esp32s3/> in Chrome or
+   Edge, click **Open Installer** and choose the full install (TinyUF2
+   bootloader + CircuitPython). The build is `seeed_xiao_esp32_s3_sense`; the
+   same firmware serves the plain, Sense and Plus boards. Tested target:
+   **10.3.2**.
+3. The board reappears as the `CIRCUITPY` USB drive.
 
-### 2. Configure Wi-Fi + LoRaWAN secrets
+### 2. Copy settings and code over USB
 
 ```bash
-# On your laptop: copy the template, fill in real values.
 cp settings.toml.example settings.toml
-$EDITOR settings.toml
+$EDITOR settings.toml          # Wi-Fi, web password, LoRaWAN keys, power mode
 ```
 
-Copy `settings.toml` to the `CIRCUITPY` drive over USB (one last USB
-interaction), then **power-cycle the Pico** (hard reset).
+Copy onto `CIRCUITPY`, **in this order**: `settings.toml`, `src/`,
+`code.py`, and `boot.py` **last**. Then unplug and power the board up again
+(hard reset).
 
-> **Order matters.** `boot.py` calls `storage.disable_usb_drive()`, so once it
-> is deployed the `CIRCUITPY` drive no longer appears over USB. Copy
-> `settings.toml` *before* deploying `boot.py` — i.e. straight after the UF2
-> flash, while the drive is still visible. If you need the drive back later,
-> boot into **safe mode** (`boot.py` is skipped there) or edit `settings.toml`
-> over the Web Workflow instead.
+> **Why the order.** `boot.py` calls `storage.disable_usb_drive()`, so after
+> the next reset the `CIRCUITPY` drive no longer appears over USB — that is
+> what lets the Web Workflow write files. While the drive is mounted on a
+> computer, Web Workflow uploads fail with HTTP 409. To get the drive back,
+> use the USB serial console:
+> `import microcontroller; microcontroller.on_next_reset(microcontroller.RunMode.SAFE_MODE); microcontroller.reset()`.
 
-Web Workflow comes up at `http://<pico>.local/`. Enter the password you set
-in `CIRCUITPY_WEB_API_PASSWORD`.
+The Web Workflow then answers at `http://cpy-xxxxxx.local/` (the last 6 hex
+digits of the MAC) or the board's IP. Log in with
+`CIRCUITPY_WEB_API_PASSWORD`.
 
 ### 3. Register on The Things Network v3
 
-Console: https://console.thethingsnetwork.org/
+Console: <https://console.thethingsnetwork.org/>
 
-1. **Applications → + Create application** (tenant: EU1 for Europe).
+1. **Applications → + Create application** (cluster: EU1 for Europe).
 2. **End devices → + Register end device → Manually**:
    - Activation: **Over-the-air activation (OTAA)**
    - LoRaWAN version: **MAC V1.0.3** (the E5 firmware 4.0.11 answers
      `AT+LW=VER` with `V103`)
    - Regional Parameters: **RP001 Regional Parameters 1.0.3 revision A**
-   - **DevEUI**: paste the value you put in `settings.toml` (matches the E5)
+   - **DevEUI**: the E5's factory value (`AT+ID=DevEui`, also `LORA_DEVEUI`)
    - **JoinEUI**: matches `LORA_JOINEUI` in `settings.toml`
    - **AppKey**: matches `LORA_APPKEY` in `settings.toml`
 3. **Payload formatters → Uplink → Cayenne LPP** (built-in, no JS needed).
+
+Moving the same E5 to another host board keeps its DevEUI, so the TTN device
+stays as it is.
 
 ## Development loop
 
 ```bash
 # Edit anything in src/ or code.py, then:
-python3 tools/deploy.py
-python3 tools/deploy.py --files code.py      # push a single file
+python3 tools/deploy.py --host <ip>
+python3 tools/deploy.py --host <ip> --files code.py   # push a single file
 
-# Watch the logs from the terminal (auto-reconnects, like tail -f):
-python3 tools/watch.py --seconds 60
+# Watch the logs (auto-reconnects, like tail -f):
+python3 tools/watch.py --host <ip> --seconds 60
 
-# Or one-shot REPL interactions:
-python3 tools/repl.py --reload               # Ctrl-D: restart code.py
-python3 tools/repl.py --send 'print(1+1)'
+# One-shot REPL interactions:
+python3 tools/repl.py --host <ip> --reload           # Ctrl-D: restart code.py
+python3 tools/repl.py --host <ip> --send 'print(1+1)'
 
-# Or read the same REPL in a browser:
-./scripts/open_serial.sh    # opens http://<pico>.local/cp/serial/
+# The same REPL in a browser:
+./scripts/open_serial.sh <ip>                        # http://<ip>/cp/serial/
 ```
 
-All host tools default to `pico.local`; override with `--host` or `$PICO_HOST`.
-They read `CIRCUITPY_WEB_API_PASSWORD` from your **local** `settings.toml`,
-else prompt.
+The host tools default to `pico.local` (a leftover of the first board),
+overridable with `--host` or `$PICO_HOST`. mDNS names rarely resolve across
+networks, so pass the IP; `GET http://<ip>/cp/version.json` (no auth) shows
+which board answers. The tools read `CIRCUITPY_WEB_API_PASSWORD` from your
+**local** `settings.toml`, else prompt.
 
-`tools/deploy.py` PUTs every `.py` under `src/` plus `code.py` and `boot.py`
-over the Web Workflow HTTP API (Basic Auth), creating parent directories as
-needed. It never uploads `settings.toml` — secrets go over USB once. The Pico
-auto-reloads within ~3 seconds.
+`tools/deploy.py` PUTs every `.py` under `src/` plus `boot.py` and `code.py`
+(always last) over the Web Workflow HTTP API. It never uploads
+`settings.toml`. The board auto-reloads ~3 s after an upload — and every
+reload is a new join (see the budget below).
 
-`tools/watch.py` and `tools/repl.py` speak the Web Workflow's WebSocket REPL
-with a hand-rolled client; CircuitPython closes the socket ~0.4 s after the
-last byte, so both reconnect in a loop. That is normal, not an error.
+In `wifi_window` / `deep_sleep` the board is only reachable while Wi-Fi is on:
+for 10 minutes after power-on, or during a maintenance window.
+
+## Maintenance window via downlink
+
+In `wifi_window` and `deep_sleep`, Wi-Fi is off most of the time. To reach the
+board without touching it, queue a downlink in the TTN Console (device →
+**Messaging → Downlink**):
+
+| FPort | Payload (hex) | Effect |
+|---|---|---|
+| `10` | `0A` | Wi-Fi on for 10 minutes (first byte = minutes, max 60) |
+| `10` | *(empty)* | Wi-Fi on for 10 minutes |
+| `10` | `00` | close an open window now |
+
+LoRaWAN class A delivers a downlink only in the receive windows right after an
+uplink, so it takes effect at the next uplink — within 5 minutes. The board
+logs `[downlink] port 10 data 0A` and `[maint] Wi-Fi window open for 10 min`,
+stays awake with Wi-Fi on, keeps sending on schedule, and goes back to sleep
+when the window ends. No power-cycle and no join.
+
+The downlink line format (`+MSGHEX: PORT: 10; RX: "0A"`) comes from the Seeed
+AT spec and is not yet confirmed on this firmware; an unparseable line is
+ignored, it never breaks the uplink. Sending downlinks needs an API key with
+"write downlink application traffic", or the Console — the read-only key does
+not allow it.
+
+## LoRaWAN duty-cycle budget
+
+| Setting | Value |
+|---|---|
+| Band | EU868 (`AT+DR=EU868`) |
+| ADR | off (`AT+ADR=OFF`) |
+| Data rate | DR5 = SF7BW125 (`AT+DR=5`) |
+| Period | 5 min |
+| Payload | 8 bytes Cayenne LPP (temperature + battery; 4 if one is missing) |
+| Airtime / uplink | 51.5 ms for 4 bytes (TTN `consumed_airtime`, measured); ~62 ms for 8 bytes (calculated: +10 SF7 symbols) |
+| **Airtime / day** | **~18 s** (TTN fair-use cap = 30 s/24 h ✓) |
+
+Joins are extra and expensive: the E5 sends join-requests at SF11/SF12
+(0.8–1.5 s each) regardless of `AT+DR=5`, so every reboot or rejoin costs as
+much as ~29 uplinks. The headroom is roughly 10 joins per 24 h. Deep-sleep
+wakes do **not** join — the E5 keeps its session while it sleeps.
+
+**Do not** lift ADR or shorten the period without re-checking airtime. SF12
+at 5 min would burn ~432 s/day — 14× over the cap.
+
+`AT+DR` is overloaded on the LoRa-E5: `AT+DR=EU868` selects the **band**,
+`AT+DR=5` selects the **data rate**. `code.py` sends both, in that order and
+after `AT+ADR=OFF`, because selecting a band resets the data rate to the band
+default and ADR would let the network move it again. At boot the module is
+queried with a bare `AT+DR`, and a mismatch prints a `WARNING`.
+
+> **Verified on hardware** (E5 firmware 4.0.11, 2026-11-22): `AT+DR` answers
+> `+DR: EU868 DR5  SF7  BW125K`, boot logs `data rate confirmed`, and TTN
+> shows uplinks at SF7BW125.
+
+## Power consumption
+
+`LORA_POWER_MODE` in `settings.toml`:
+
+| `LORA_POWER_MODE` | Wi-Fi / Web Workflow | Board between uplinks |
+|---|---|---|
+| `always_on` *(default)* | always up | awake, 1 s sleep slices |
+| `wifi_window` | 10 min after power-on and during maintenance windows | awake, Wi-Fi off |
+| `deep_sleep` | 10 min after power-on and during maintenance windows | **deep sleep**; `code.py` restarts on every wake |
+
+In every mode the LoRa-E5 goes to sleep with `AT+LOWPOWER` after each uplink
+and is woken by the next command; it keeps its LoRaWAN session. In
+`deep_sleep` the E5 stays powered while the ESP32 sleeps, so a wake skips init
+and join and sends straight away.
+
+**Expected draw** (estimates until measured, see the bring-up checklist):
+deep sleep is ~35 µA for the XIAO plus a few µA for the E5 and the divider;
+each wake (boot, uplink, RX windows) is ~1–1.5 s awake. That averages a few
+hundred µA, against ~30 mA measured on the Pico 2 W with Wi-Fi off and ~60 mA
+with Wi-Fi on.
+
+**Wi-Fi on every wake — choose how the board gets its Wi-Fi credentials:**
+
+- `CIRCUITPY_WIFI_SSID` / `CIRCUITPY_WIFI_PASSWORD`: the firmware connects at
+  *every* boot, including every deep-sleep wake, before `code.py` switches it
+  off again. Simple and the Web Workflow is guaranteed, but it costs an
+  association (~1–3 s at ~100 mA, not yet measured) every 5 minutes.
+- `LORA_WIFI_SSID` / `LORA_WIFI_PASSWORD` instead: the firmware stays off
+  the air, and `code.py` connects only for the power-on window and for
+  maintenance. Whether the Web Workflow comes up on a connection made from
+  `code.py` is **not yet verified** — this is a bring-up test.
+
+**USB and deep sleep:** while USB-C is connected to a computer (or a REPL is
+attached over the Web Workflow), CircuitPython only *simulates* deep sleep.
+Measure on battery, with USB unplugged.
 
 ## Repo layout
 
 ```
-code.py              # entrypoint — Wi-Fi wait, LoRa init, join, uplink loop
+code.py              # entrypoint — Wi-Fi, LoRa init, join, uplink loop, power modes
 boot.py              # storage.disable_usb_drive() — hands the FS to CP + workflow
 settings.toml        # gitignored — Wi-Fi creds, LoRaWAN AppKey, power mode
 settings.toml.example
 CLAUDE.md            # architecture notes for Claude Code
 src/
-  lora_e5.py         # AT command driver (custom)
+  board_hw.py        # per-board pins: E5 UART, battery sense, deep-sleep support
+  lora_e5.py         # AT command driver (custom), incl. downlink parsing
   cayennelpp.py      # Cayenne LPP encoder (no hardware imports — host-testable)
   uplink.py          # payload composition + send
   config.py          # settings.toml reader (parses the file directly)
@@ -147,162 +245,73 @@ scripts/
   bootstrap.sh       # re-fetch CircuitPython bundle zip into lib/
   open_serial.sh     # open the /cp/serial/ REPL in a browser
 docs/
-  pinout.md          # wiring + LoRa-E5 UART defaults
+  pinout.md          # wiring, schematic, power, LoRa-E5 UART defaults
+  bringup-esp32s3.md # hardware bring-up checklist for the XIAO ESP32-S3
 lib/                 # CircuitPython libraries — currently empty
 ```
 
-## LoRaWAN duty-cycle budget
-
-| Setting | Value |
-|---|---|
-| Band | EU868 (`AT+DR=EU868`) |
-| ADR | off (`AT+ADR=OFF`) |
-| Data rate | DR5 = SF7BW125 (`AT+DR=5`) |
-| Period | 5 min |
-| Payload | 4 bytes Cayenne LPP (temperature only; 8 with voltage) |
-| Airtime / uplink | 51.5 ms (TTN `consumed_airtime`, measured) |
-| **Airtime / day** | **~15 s** (TTN fair-use cap = 30 s/24 h ✓) |
-
-Joins are extra and expensive: the E5 sends join-requests at SF11/SF12
-(0.8–1.5 s each) regardless of `AT+DR=5`, so every reboot or rejoin costs as
-much as ~29 uplinks. The headroom is roughly 10 joins per 24 h.
-
-**Do not** lift ADR or shorten the period without re-checking airtime. SF12
-at 5 min would burn ~432 s/day — 14× over the cap.
-
-`AT+DR` is overloaded on the LoRa-E5: `AT+DR=EU868` selects the **band**,
-`AT+DR=5` selects the **data rate**. `code.py` sends both, in that order and
-after `AT+ADR=OFF`, because selecting a band resets the data rate to the band
-default and ADR would let the network move it again.
-
-At boot the module is queried with a bare `AT+DR` and the result is logged:
-
-```
-[init] data rate confirmed: DR5
-```
-
-A mismatch prints a `WARNING` instead, so an unexpected spreading factor shows
-up in the REPL rather than silently burning airtime. The check is non-fatal —
-a firmware that answers in an unexpected shape will not stop the node joining.
-
-> **Verified on hardware** (E5 firmware 4.0.11, 2026-11-22): `AT+DR` answers
-> `+DR: EU868 DR5  SF7  BW125K`, boot logs `data rate confirmed: DR5`, and TTN
-> shows uplinks at SF7BW125. If a boot ever warns instead, the airtime figures
-> above do not hold.
-
-## Power consumption
-
-Between uplinks the node idles at roughly **55 mA** (estimate: Wi-Fi ~30 mA,
-RP2350 ~20 mA, LoRa-E5 ~6 mA), about 1.3 Ah per day. The uplink itself is
-negligible (< 0.01 mAh), so savings have to come from the idle time.
-`LORA_POWER_MODE` in `settings.toml` selects how hard the node saves:
-
-| `LORA_POWER_MODE` | Wi-Fi / Web Workflow | Pico between uplinks |
-|---|---|---|
-| `always_on` *(default)* | always up | awake, 1 s sleep slices |
-| `wifi_window` | up 10 min after power-on, then off until the next power-cycle | awake |
-| `deep_sleep` | up 10 min after power-on, then off | deep sleep; `code.py` restarts on every wake. **Needs the `alarm` module — CircuitPython 10.3.2 for the Pico 2 W has none, so this mode currently behaves like `wifi_window`** |
-
-In every mode the LoRa-E5 is put to sleep with `AT+LOWPOWER` after each
-uplink and woken by the next command; it keeps its LoRaWAN session, so no
-rejoin is needed. In `deep_sleep` the E5 stays powered while the Pico sleeps,
-so a wake skips init and join and sends straight away. Only a power-on (or a
-lost session) joins, which keeps the join airtime in budget.
-
-To deploy or watch logs in `wifi_window` / `deep_sleep`, power-cycle the board
-and use the 10-minute window (every power-cycle costs one join). Switching
-modes means editing `settings.toml`, so the usual hard power-cycle applies.
-
-> **Verified on hardware** (2026-11-23, CircuitPython 10.3.2, E5 firmware
-> 4.0.11, power bank): E5 sleep works, and with Wi-Fi switched off after the
-> window the uplinks keep coming every 300 s in the same session, no rejoin.
-> **Real deep sleep is not available:** this CircuitPython build for the
-> Pico 2 W (RP2350) has no `alarm` module (`help("modules")` on the board).
-> `deep_sleep` therefore prints a warning at boot and falls back to
-> `wifi_window`; before that fallback existed, the missing module crashed
-> `code.py` when the window closed and the uplinks stopped. Expected saving
-> without deep sleep: Wi-Fi (~30 mA) and E5 (~6 mA), so roughly 20–25 mA
-> instead of ~55 mA — an estimate, not yet measured. Real deep sleep would
-> need a firmware with `alarm` for RP2350, or a hardware power timer.
-
 ## Gotchas
 
-- **Editing `settings.toml` requires a hard reset.** Soft reload silently
-  ignores changes — and you keep running with the old config, which is the
-  worst kind of bug to debug.
+- **Editing `settings.toml` requires a hard reset** (power-cycle). A soft
+  reload silently keeps the old values.
 - **Web Workflow is HTTP-only**, password in HTTP Basic Auth. **LAN only.**
-  Use Tailscale / WireGuard / `ssh -L 8080:pico.local:80` for remote access.
-- **First-boot captive portal** at `http://192.168.4.1` if Wi-Fi creds are
-  wrong — this is the recovery path, *not* a brick.
-- **`microcontroller.cpu.temperature` is die temperature**, typically
-  40–70 °C depending on load and ambient (measured 40.2 °C idle on a Pico 2W).
-  Not ambient. If you want ambient, add an external sensor (DS18B20 / TMP36).
-- **`microcontroller.cpu.voltage` returns `None` on RP2350** (CircuitPython
-  10.2.1). The encoder omits the voltage channel when it is `None`, so uplinks
-  are 4 bytes / 1 channel today, not 8 / 2. Both paths are kept working — if a
-  future firmware exposes the reading, the second channel reappears on its own.
-- **The hardware watchdog is intentionally disabled.** On CP 10.2.1,
-  `microcontroller.watchdog` with `mode=RESET` can fire immediately at boot
-  regardless of the timeout, producing a reset loop. `LoraE5` still accepts a
-  `watchdog=` kwarg, but it is a no-op. Do not re-enable without hardware
-  testing; CP's auto-reload is the crash-safety net.
-- **`boot.py` disables the USB drive**, so `CIRCUITPY` will not mount over USB.
-  Use the Web Workflow, or boot into safe mode to get the drive back.
+- **`microcontroller.cpu.temperature` is the chip, not the air.** On the Pico
+  2 W, idling awake, it read 33–40 °C. Deep sleep between readings brings it
+  closer to ambient, but for real air temperature add an I²C sensor on D4/D5
+  (SHT4x, BME280). If a build returns `None`, the temperature channel is
+  omitted rather than crashing.
+- **The battery reading needs the divider.** Without it the ADC floats; values
+  outside 2.5–4.6 V are reported as `n/a` and the battery channel is omitted.
+- **The hardware watchdog is disabled.** On CP 10.2.1 (Pico 2 W),
+  `microcontroller.watchdog` with `mode=RESET` could fire immediately at boot,
+  causing a reset loop. Not re-tested on the ESP32-S3.
 - **`AT+MSGHEX` vs `AT+CMSGHEX`**: unconfirmed vs confirmed. This project
-  uses unconfirmed; confirmed is for actuators where you need acks.
+  uses unconfirmed.
 - **`ATE0` is not supported** on E5 firmware 4.0.11 (`+AT: ERROR(-11)`); the
-  module doesn't echo anyway, so the two retries logged at boot are harmless.
-- **Frame counter resets on power-cycle.** The TTN console may briefly
-  reject uplinks after a reboot — wait a second frame.
+  two retries logged at boot are harmless.
+- **Frame counter resets on every join.** After a power-cycle the TTN console
+  shows a new session starting at `f_cnt` 0.
 
 ## Troubleshooting
 
-**Symptom: the board looks like it reboots constantly and never mentions the
-LoRa-E5.** Check that `code.py` on the device is not truncated. A PUT that is
-interrupted mid-write leaves a 0-byte file, and an empty `code.py` makes
-CircuitPython idle and re-run, which reads like a boot loop. Compare the device
-against the repo:
+**Is the board alive while Wi-Fi is off?** Watch TTN, not the REPL: Console →
+device → Live data, or the Storage Integration / MQTT API. Uplinks every
+~300 s with the same `dev_addr` and a continuous `f_cnt` mean the deep-sleep
+cycle works; a new `dev_addr` means it rejoined.
 
-```bash
-python3 - <<'EOF'
-import sys, urllib.request, hashlib; sys.path.insert(0, "tools")
-import deploy
-from pathlib import Path
-HOST = "pico.local"
-auth = deploy._basic_auth_header(deploy.read_password(HOST))
-for rel in deploy.DEFAULT_FILES:
-    r = urllib.request.urlopen(urllib.request.Request(
-        f"http://{HOST}/fs/{rel}", headers={"Authorization": auth}), timeout=8).read()
-    l = Path(rel).read_bytes()
-    print(f"{rel:<22} {len(l):>5}B {'SAME' if r == l else '*** DIFFERS ***'}")
-EOF
-```
+**`code.py` stopped and Wi-Fi is off.** Power-cycle, then within the 10-minute
+window run
+`python3 tools/repl.py --host <ip> --send 'import supervisor;print(supervisor.get_previous_traceback())'`.
 
-**Is it actually rebooting?** `microcontroller.cpu.reset_reason` tells you
-(`POWER_ON` means it has not reset since power-up). A real reset also drops the
-Web Workflow for a few seconds while Wi-Fi re-associates, so a steady stream of
-HTTP 200s from `/cp/version.json` rules one out.
-
-**Expected output with the E5 unwired** — this is healthy, not a fault:
+**Expected output with the E5 unwired** — healthy, not a fault:
 
 ```
 -- retry 1/2 for 'ATE0'
 -- retry 1/3 for 'AT'
-[init] LoRa-E5 not responding: timeout waiting for ('OK',) ...; retry in 5s
+[init] LoRa-E5 not responding: timeout waiting for ('+AT',) ...; retry in 5s
 ```
 
-The cycle repeats about every 15 s: the AT timeouts themselves cost ~10 s
-(ATE0 2x1 s + AT 3x2 s) before the 5 s sleep. This path deliberately does *not*
-consume the join backoff.
+This path deliberately does *not* consume the join backoff.
 
-**The device can drift from the repo.** `deploy.py` pushes repo -> device only,
-and never pulls. If someone edits a file through the Web Workflow editor, the
-next deploy silently overwrites it. Compare before deploying if in doubt.
+**The device can drift from the repo.** `deploy.py` pushes repo → device
+only. Compare before deploying if in doubt (`GET /fs/<path>` with the same
+auth header).
+
+## Legacy: Raspberry Pi Pico 2 W
+
+The node started on a Raspberry Pi Pico 2 W, and `src/board_hw.py` still
+supports it (UART0 on GP0/GP1). Two limits made us move: CircuitPython 10.3.2
+for the Pico 2 W has **no `alarm` module**, so `deep_sleep` falls back to
+`wifi_window`; and the board drew **~30 mA** with Wi-Fi off (60 mA with Wi-Fi
+on), measured on 2026-11-23. Wiring: [`docs/pinout.md`](docs/pinout.md#legacy-raspberry-pi-pico-2-w).
 
 ## References
 
-- CircuitPython on Pico 2W: <https://circuitpython.org/board/raspberry_pi_pico2_w/>
+- CircuitPython on the XIAO ESP32-S3: <https://circuitpython.org/board/seeed_xiao_esp32s3/>
+- XIAO ESP32-S3 (Plus) wiki: <https://wiki.seeedstudio.com/xiao_esp32s3_getting_started>
+- Wio-E5 mini wiki: <https://wiki.seeedstudio.com/LoRa_E5_mini>
 - Web Workflow: <https://docs.circuitpython.org/en/latest/docs/workflows.html>
+- Deep sleep in CircuitPython: <https://learn.adafruit.com/deep-sleep-with-circuitpython>
 - LoRa-E5 AT command spec: <https://files.seeedstudio.com/products/SenseCAP/LoRa-E5%20mini%20module/LoRa-E5%20AT%20Command%20Specification_V1.1%20.pdf>
 - TTN v3 OTAA: <https://www.thethingsnetwork.org/docs/devices/adding/>
 - Cayenne LPP: <https://developers.mydevices.com/cayenne/docs/lora/>

@@ -2,7 +2,7 @@
 
 ## deploy.py
 
-Pushes `.py` files to the Pico over the Adafruit Web Workflow HTTP API.
+Pushes `.py` files to the board over the Adafruit Web Workflow HTTP API.
 
 ```bash
 # Default: uploads code.py, boot.py, and all src/*.py
@@ -23,9 +23,13 @@ The deploy script:
 3. **PUT**s each file to `http://<host>/fs/<path>` with HTTP Basic Auth.
    The Web Workflow accepts GET, OPTIONS, PUT, DELETE and MOVE — not POST.
    Auth is `Basic base64(":" + password)`, with an empty username.
-4. The Pico auto-reloads `code.py` after ~3 s.
+4. The board auto-reloads `code.py` after ~3 s — and every reload is a new
+   LoRaWAN join, which the airtime budget counts.
 
 `settings.toml` is never uploaded — secrets go over USB once.
+
+While the board's `CIRCUITPY` drive is mounted on a computer, uploads fail
+with HTTP 409 (`boot.py` normally disables the drive).
 
 ## watch.py
 
@@ -51,7 +55,8 @@ Both use a hand-rolled WebSocket client: `websockets` (v13+) rejects frames
 containing non-UTF-8 bytes, and `websocket-client` chokes on CircuitPython's
 fragmented window-title frames.
 
-All three tools default to `pico.local`, overridable with `--host` or
-`$PICO_HOST`.
+All three tools default to `pico.local` (a leftover from the first board,
+the Pico 2 W), overridable with `--host` or `$PICO_HOST`. Pass the board's
+IP; `GET /cp/version.json` (no auth) shows which board answers.
 
 No external dependencies — host-side stdlib only.
