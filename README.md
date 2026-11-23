@@ -201,7 +201,7 @@ negligible (< 0.01 mAh), so savings have to come from the idle time.
 |---|---|---|
 | `always_on` *(default)* | always up | awake, 1 s sleep slices |
 | `wifi_window` | up 10 min after power-on, then off until the next power-cycle | awake |
-| `deep_sleep` | up 10 min after power-on, then off | deep sleep; `code.py` restarts on every wake |
+| `deep_sleep` | up 10 min after power-on, then off | deep sleep; `code.py` restarts on every wake. **Needs the `alarm` module — CircuitPython 10.3.2 for the Pico 2 W has none, so this mode currently behaves like `wifi_window`** |
 
 In every mode the LoRa-E5 is put to sleep with `AT+LOWPOWER` after each
 uplink and woken by the next command; it keeps its LoRaWAN session, so no
@@ -213,13 +213,17 @@ To deploy or watch logs in `wifi_window` / `deep_sleep`, power-cycle the board
 and use the 10-minute window (every power-cycle costs one join). Switching
 modes means editing `settings.toml`, so the usual hard power-cycle applies.
 
-> **Partly verified on hardware.** E5 sleep works on firmware 4.0.11: the
-> module answers `+LOWPOWER: SLEEP` and the next uplink goes through without a
-> rejoin. `wifi_window` and `deep_sleep` have not run yet. Open points:
-> whether the Pico's UART pin wakes the E5 during deep sleep, and what the
-> firmware's Wi-Fi reconnect on every deep-sleep wake costs. While USB is connected to a computer,
-> CircuitPython only *simulates* deep sleep, so measure the real current with
-> the board powered through `VSYS`.
+> **Verified on hardware** (2026-11-23, CircuitPython 10.3.2, E5 firmware
+> 4.0.11, power bank): E5 sleep works, and with Wi-Fi switched off after the
+> window the uplinks keep coming every 300 s in the same session, no rejoin.
+> **Real deep sleep is not available:** this CircuitPython build for the
+> Pico 2 W (RP2350) has no `alarm` module (`help("modules")` on the board).
+> `deep_sleep` therefore prints a warning at boot and falls back to
+> `wifi_window`; before that fallback existed, the missing module crashed
+> `code.py` when the window closed and the uplinks stopped. Expected saving
+> without deep sleep: Wi-Fi (~30 mA) and E5 (~6 mA), so roughly 20–25 mA
+> instead of ~55 mA — an estimate, not yet measured. Real deep sleep would
+> need a firmware with `alarm` for RP2350, or a hardware power timer.
 
 ## Gotchas
 

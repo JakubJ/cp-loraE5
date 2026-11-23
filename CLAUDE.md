@@ -148,7 +148,7 @@ Keep the encoder free of hardware imports.
 `_sleep()` sleeps in 1 s slices so the Web Workflow stays responsive during the
 5-minute idle — never replace it with a bare `time.sleep(period)`.
 
-### Power modes (`LORA_POWER_MODE`) — unverified on hardware
+### Power modes (`LORA_POWER_MODE`)
 
 Idle, not the radio, dominates consumption: ~55 mA continuously (Wi-Fi ~30,
 RP2350 ~20, E5 ~6), while an uplink costs < 0.01 mAh. Three levers:
@@ -169,14 +169,21 @@ RP2350 ~20, E5 ~6), while an uplink costs < 0.01 mAh. Three levers:
   which **skips init and join** — the E5 stays powered and keeps the session.
   Never make the wake path join: a join per wake (SF12) would burn the daily
   airtime in about an hour. A failed uplink there falls back to init + join.
+  **CircuitPython 10.3.2 for the Pico 2 W has no `alarm` module**, so this
+  path has never run: `_have_alarm()` is False, `_deep_sleep()` returns, and
+  the loop falls through to `_sleep()` — i.e. `wifi_window` plus a boot
+  warning. Never import `alarm` unguarded: on 2026-11-23 the bare import
+  raised `ImportError` when the window closed, `code.py` ended, and the node
+  stopped uplinking (with Wi-Fi off, so nobody saw the traceback —
+  `supervisor.get_previous_traceback()` showed it after the firmware brought
+  Wi-Fi back).
 
-**Verified on hardware** (2026-11-22, `always_on`): `AT+LOWPOWER` on 4.0.11
-answers `+LOWPOWER: SLEEP`, and the next uplink after the throwaway-`AT` wake
-goes through without a rejoin. Still open: does GP0 float when the Pico
-deep-sleeps and wake the E5; how much the firmware's Wi-Fi reconnect on every
-deep-sleep wake costs (it runs before `code.py`; dropping
-`CIRCUITPY_WIFI_SSID` would avoid it but also the service window). While USB
-is connected to a host, CP only simulates deep sleep — measure on `VSYS`.
+**Verified on hardware:** `AT+LOWPOWER` on 4.0.11 answers `+LOWPOWER: SLEEP`,
+and the next uplink after the throwaway-`AT` wake goes through without a
+rejoin (2026-11-22). With Wi-Fi off after the window, uplinks continue every
+300.0 s in the same session (2026-11-23, power bank). Once Wi-Fi is off,
+watch the node through TTN (Console Live data, MQTT or the Storage
+Integration), not the REPL. Not measured yet: the actual current on `VSYS`.
 
 ### The watchdog is intentionally disabled
 

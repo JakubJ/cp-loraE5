@@ -21,7 +21,9 @@ Power (LORA_POWER_MODE in settings.toml, see src/config.py):
   - deep_sleep: same service window, then the Pico deep-sleeps between
     uplinks. Every wake restarts code.py; because the E5 stays powered and
     still holds the session, a wake skips init and join and goes straight to
-    the uplink. Only a cold boot (or a lost session) joins.
+    the uplink. Only a cold boot (or a lost session) joins. Builds without
+    the `alarm` module (CircuitPython 10.3.2 for the Pico 2 W) fall back to
+    wifi_window with a warning at boot.
 
 Resilience:
   - No hardware watchdog. On CircuitPython 10.2.1, microcontroller.watchdog
@@ -111,12 +113,26 @@ def _woke_from_deep_sleep():
         return False
 
 
+def _have_alarm():
+    try:
+        import alarm  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
 def _deep_sleep(seconds):
     """Deep-sleep the Pico; code.py starts over when the alarm fires.
 
     While USB is connected to a host, CircuitPython only simulates deep sleep
     (the behaviour is the same, the power saving is not).
+
+    Returns (instead of sleeping) when the build has no `alarm` module:
+    CircuitPython 10.3.2 for the Pico 2 W ships without it. The caller then
+    waits with time.sleep, i.e. behaves like wifi_window.
     """
+    if not _have_alarm():
+        return
     import alarm
     print(f"[power] deep sleep {seconds:.1f}s")
     wake = alarm.time.TimeAlarm(monotonic_time=time.monotonic() + seconds)
@@ -270,6 +286,9 @@ def main():
     print(f"  JoinEUI:  {joineui}")
     print(f"  Region:   {REGION}  DR: {DATA_RATE}  Port: {UPLINK_PORT}  Period: {period}s")
     print(f"  Power:    {mode}")
+    if mode == "deep_sleep" and not _have_alarm():
+        print("  WARNING:  this build has no `alarm` module; deep_sleep "
+              "falls back to wifi_window (Wi-Fi off, no deep sleep)")
     print("  Watchdog: disabled (see module docstring)")
     print("=" * 40)
 

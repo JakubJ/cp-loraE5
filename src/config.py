@@ -134,7 +134,9 @@ def power_mode():
     - wifi_window: Wi-Fi stays up for a service window after a cold boot,
                    then is switched off until the next power-cycle.
     - deep_sleep:  like wifi_window, then the Pico deep-sleeps between
-                   uplinks (code.py restarts on every wake).
+                   uplinks (code.py restarts on every wake). Needs the
+                   `alarm` module; without it (CP 10.3.2 on the Pico 2 W)
+                   code.py falls back to wifi_window.
     """
     raw = _parse().get("LORA_POWER_MODE")
     if raw is None or raw.strip() == "":

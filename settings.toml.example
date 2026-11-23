@@ -27,4 +27,6 @@ LORA_APPKEY = "00112233445566778899AABBCCDDEEFF"
 # always_on   = Wi-Fi + Web Workflow always up (default)
 # wifi_window = Wi-Fi up 10 min after power-on, then off until next power-cycle
 # deep_sleep  = as wifi_window, then the Pico deep-sleeps between uplinks
+#               (needs the `alarm` module; CircuitPython 10.3.2 for the
+#               Pico 2 W has none, so it behaves like wifi_window there)
 LORA_POWER_MODE = "always_on"
