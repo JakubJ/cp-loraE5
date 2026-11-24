@@ -15,9 +15,11 @@ The Things Network v3 via a Seeed Wio-E5 mini (LoRa-E5 mini) on UART
 the node ran on a Raspberry Pi Pico 2 W (CircuitPython 10.3.2, no `alarm`
 module, ~30 mA with Wi-Fi off). Everything about the LoRa-E5, TTN, joins,
 airtime and the gateway was verified there and still holds — same E5, same
-TTN device. Everything ESP32-specific (deep sleep, battery sense, downlinks,
-Wi-Fi from code) is written and host-simulated but **not yet run on the
-board**. The Pico is still supported through `src/board_hw.py`.
+TTN device. On the ESP32-S3 (2026-11-24, USB power, no battery yet): init,
+join, uplinks and the deep-sleep wake path (same session, no rejoin) are
+verified; battery sense, downlinks, Wi-Fi from code and battery current are
+**not yet run on the board** — `docs/bringup-esp32s3.md` has the status and
+measurements. The Pico is still supported through `src/board_hw.py`.
 
 **There is no build, no linter, and no test suite.** The only way to verify a
 change is to deploy it to real hardware and read the REPL output. Do not claim a
@@ -221,9 +223,15 @@ uplink costs < 0.01 mAh. Levers:
   which **skips init and join** — the E5 stays powered and keeps the session.
   Never make the wake path join: a join per wake (SF12) would burn the daily
   airtime in about an hour. A failed uplink there falls back to init + join.
-  The ESP32-S3 build has `alarm`; **this path has not run on hardware yet**.
+  The ESP32-S3 build has `alarm`. **Verified on hardware 2026-11-24:** wakes
+  keep the same DevAddr with continuous FCnt and no join (on USB power).
   With `CIRCUITPY_WIFI_SSID` set, the firmware associates on every wake
-  before `code.py` switches Wi-Fi off — a cost to measure in bring-up.
+  before `code.py` switches Wi-Fi off — seen as a ~20–30 s ~100 mA burst
+  per wake. On USB power the sleep floor reads 42 mA with or without the E5,
+  outside the chip (charger/regulator path or meter); the battery figure is
+  still open. Calling `alarm.exit_and_deep_sleep_until_alarms()` from the
+  Web Workflow REPL does not really sleep (97 mA, needed a power-cycle) —
+  test sleep from `code.py` with no REPL attached.
   CircuitPython simulates deep sleep while USB is connected to a host or a
   Web Workflow REPL is attached — `watch.py` running keeps it awake, so check
   real sleep through TTN with USB unplugged.

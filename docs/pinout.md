@@ -108,7 +108,11 @@ drains — the uplinks stop before the XIAO does.
 | Battery divider R2+R3 | ~2 µA |
 | ESP32-S3 awake, Wi-Fi off | tens of mA |
 | ESP32-S3 with Wi-Fi, peaks | ~300–500 mA (brief) |
-| E5 transmit burst | up to ~110 mA (brief) |
+| E5 transmit burst | 26 mA at 14 dBm, the EU868 maximum (module datasheet V1.1; 111–118 mA is the 915/470 MHz part at 22 dBm) |
+| Wio-E5 module supply range | 1.8–3.6 V recommended, 3.9 V absolute max (datasheet V1.1, tables 2–3) |
+
+Measured on USB power (2026-11-24): see
+[the bring-up log](bringup-esp32s3.md#current-measurements-2026-11-24-usb-power-no-battery).
 
 Measure on the battery lead with USB-C **unplugged**: while USB is connected
 to a computer, CircuitPython only simulates deep sleep.

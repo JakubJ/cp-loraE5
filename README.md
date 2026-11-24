@@ -12,10 +12,10 @@ only on for a 10-minute window after power-on, or when a **TTN downlink opens
 a maintenance window** — see [Power](#power-consumption) and
 [Maintenance window](#maintenance-window-via-downlink).
 
-> **Status (2026-11-23): moving from the Pico 2 W to the ESP32-S3, not yet
-> verified on the new board.** The code and the wiring below are written and
-> host-simulated; the hardware bring-up follows
-> [`docs/bringup-esp32s3.md`](docs/bringup-esp32s3.md). Everything marked
+> **Status (2026-11-24): running on the ESP32-S3, bring-up in progress.**
+> Init, join, uplinks and the deep-sleep wake path work on the board (USB
+> power); battery sense, downlinks and battery current are still to be
+> verified — see [`docs/bringup-esp32s3.md`](docs/bringup-esp32s3.md). Everything marked
 > *verified* below was verified on the Pico 2 W with the same LoRa-E5, TTN
 > application and gateway. The Pico 2 W is still supported
 > ([Legacy](#legacy-raspberry-pi-pico-2-w)).
