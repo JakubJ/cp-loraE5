@@ -2,9 +2,13 @@
 
 Channel assignments (LoRaWAN port 1):
   1: Temperature (signed 0.1 °C, 2 bytes, MSB first)
-  2: Analog Input (unsigned 0.01 V, 2 bytes, MSB first) — battery voltage
+  2: Analog Input (signed 0.01, 2 bytes, MSB first) — battery voltage in V
 
 Reference: https://developers.mydevices.com/cayenne/docs/lora/
+
+Use only the original Cayenne LPP types: TTN's built-in CayenneLPP formatter
+rejects the whole payload (decoded_payload null) on a type it doesn't know.
+0x74 "Voltage" from extended LPP libraries did exactly that (2026-11-24).
 
 Multi-byte values are big-endian (MSB first), as the LPP spec and TTN's
 built-in CayenneLPP formatter expect. Sending LSB first makes 36.5 °C decode
@@ -17,7 +21,7 @@ CH_VOLTAGE = 2
 
 # Cayenne LPP data types
 LPP_TEMPERATURE = 0x67  # signed 0.1 °C
-LPP_ANALOG_INPUT = 0x74  # unsigned 0.01 V
+LPP_ANALOG_INPUT = 0x02  # signed 0.01
 
 
 def _pack_signed(value):
@@ -26,12 +30,6 @@ def _pack_signed(value):
     if value < 0:
         value += 0x10000
     return value & 0xFFFF
-
-
-def _pack_unsigned(value):
-    if value < 0 or value > 65535:
-        raise ValueError(f"value out of uint16 range: {value}")
-    return value
 
 
 def encode_readings(temperature_c, voltage_v=None):
@@ -58,7 +56,7 @@ def encode_readings(temperature_c, voltage_v=None):
 
     # Channel 2: voltage (skipped if unavailable)
     if voltage_v is not None:
-        v_raw = _pack_unsigned(int(round(voltage_v * 100)))
+        v_raw = _pack_signed(int(round(voltage_v * 100)))
         buf.append(CH_VOLTAGE)
         buf.append(LPP_ANALOG_INPUT)
         buf.append((v_raw >> 8) & 0xFF)

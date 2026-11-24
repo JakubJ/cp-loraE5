@@ -347,7 +347,11 @@ airtime budget as invalid until it is sorted.
   `CayenneLPP` uplink formatter (Console → Application → Payload formatters)
   decodes them; LSB-first turned 36.5 °C into 2790.5 °C. Reference vector:
   38.8 °C → `01 67 01 84` → `{"temperature_1": 38.8}`.
-- Channel 2 is the **battery voltage** from `board_hw.battery_voltage()`
+- **Only the original Cayenne LPP types** (Analog Input `0x02`, Temperature
+  `0x67`, …). TTN's formatter rejects the whole payload on an unknown type:
+  the extended-LPP "Voltage" `0x74` made every uplink decode to
+  `decoded_payload: null` on 2026-11-24, temperature included.
+- Channel 2 is the **battery voltage** (Analog Input, 0.01 V) from `board_hw.battery_voltage()`
   (ADC through the external 1:2 divider; values outside 2.5–4.6 V become
   `None`). Either channel is **omitted** when its reading is `None` (no
   battery sense on the Pico; a build without `cpu.temperature`) — 4 bytes per
