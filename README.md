@@ -1,5 +1,13 @@
 # cp-loraE5 — Pico 2W + LoRa-E5 mini → The Things Network
 
+> [!IMPORTANT]
+> **The node is moving to a Seeed XIAO ESP32-S3 Plus — see the
+> [`esp32-s3` branch](https://github.com/JakubJ/cp-loraE5/tree/esp32-s3).**
+> That branch adds real deep sleep between uplinks, battery-voltage sensing
+> and maintenance downlinks, and still supports the Pico 2W. Its
+> ESP32-specific parts are not yet verified on hardware. This `main` branch
+> describes the original Pico 2W-only version.
+
 Standalone LoRaWAN sensor node. A **Raspberry Pi Pico 2W** (CircuitPython 10.x)
 reads its own die temperature every five minutes and uplinks it over a **Seeed
 LoRa-E5 mini** on UART to **The Things Network v3** (Cayenne LPP payload). It
