@@ -222,8 +222,11 @@ with Wi-Fi on.
   power, 2026-11-24).
 - `LORA_WIFI_SSID` / `LORA_WIFI_PASSWORD` instead: the firmware stays off
   the air, and `code.py` connects only for the power-on window and for
-  maintenance. Whether the Web Workflow comes up on a connection made from
-  `code.py` is **not yet verified** — this is a bring-up test.
+  maintenance. **But the Web Workflow does not start** on such a connection
+  (CircuitPython 10.3.2 starts it only with `CIRCUITPY_WIFI_SSID`; verified
+  2026-11-25), so a maintenance window gives Wi-Fi with nothing to connect
+  to, and the board can only be changed over USB. Use this only for a node
+  that is finished.
 
 **USB and deep sleep:** while USB-C is connected to a computer (or a REPL is
 attached over the Web Workflow), CircuitPython only *simulates* deep sleep.

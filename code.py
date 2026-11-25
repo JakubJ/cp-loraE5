@@ -51,7 +51,7 @@ import time
 import microcontroller
 import wifi
 
-from src import board_hw, config
+from src import board_hw, config, schedule
 from src.lora_e5 import LoraE5, ATError
 from src.uplink import build_payload, send as send_uplink
 
@@ -159,8 +159,21 @@ def _woke_from_deep_sleep():
         return False
 
 
-def _deep_sleep(seconds):
+def _stored_slot():
+    """RTC time of the slot the last deep sleep was aimed at, or None."""
+    try:
+        import alarm
+        return schedule.unpack(alarm.sleep_memory[0:schedule.SIZE])
+    except Exception:
+        return None
+
+
+def _deep_sleep(seconds, slot=None):
     """Deep-sleep the board; code.py starts over when the alarm fires.
+
+    `slot` is the RTC time (time.time()) the wake is aimed at; it is kept in
+    alarm.sleep_memory so the wake can stay on the grid (src/schedule.py).
+    Without one, it is now + seconds.
 
     While USB is connected to a host — or a Web Workflow REPL is attached —
     CircuitPython only simulates deep sleep (same behaviour, no power saving).
@@ -172,6 +185,12 @@ def _deep_sleep(seconds):
     if not board_hw.has_alarm():
         return
     import alarm
+    try:
+        if slot is None:
+            slot = time.time() + seconds
+        alarm.sleep_memory[0:schedule.SIZE] = schedule.pack(slot)
+    except Exception as e:   # no RTC / sleep_memory: the wake falls back
+        print(f"[power] could not store the wake slot: {e}")
     print(f"[power] deep sleep {seconds:.1f}s")
     wake = alarm.time.TimeAlarm(monotonic_time=time.monotonic() + seconds)
     alarm.exit_and_deep_sleep_until_alarms(wake)
@@ -323,7 +342,10 @@ def _uplink_loop(lora, mode, period, window_ends, next_ns):
         left_ns = next_ns - time.monotonic_ns()
         if left_ns > 0:
             if mode == "deep_sleep" and window_ends is None:
-                _deep_sleep(left_ns / _NS)   # returns only without `alarm`
+                # left_ns is crystal time; the sleep runs on the RC clock
+                _deep_sleep(schedule.rtc_period(left_ns / _NS,
+                                                config.sleep_clock_ppm()))
+                # returns only without `alarm`
             _sleep(left_ns / _NS)
         else:
             next_ns = time.monotonic_ns()    # fell behind: fresh schedule
@@ -354,10 +376,14 @@ def _after_deep_sleep(period, appkey, joineui, started_ns):
     out), fall back to the full init + join and retry once. A maintenance
     downlink keeps the board awake with Wi-Fi on; otherwise sleep again.
 
-    The time this run took is subtracted from the next sleep, so the period
-    stays at LORA_UPLINK_PERIOD_SECONDS. The boot before code.py can't be
-    measured here and still adds a little per cycle.
+    The next sleep ends at the next slot of the RTC grid (src/schedule.py),
+    so the boot before code.py doesn't stretch the period. If the RTC can't
+    be trusted, it falls back to the period minus this run's time, which
+    leaves the boot (~5 s) added per cycle.
     """
+    now = time.time()
+    slot = _stored_slot()
+    on_grid, late = schedule.check_wake(now, slot)
     _wifi_off()
     lora = _new_lora()
     sent = _uplink_once(lora)
@@ -370,8 +396,17 @@ def _after_deep_sleep(period, appkey, joineui, started_ns):
         window_ends = _apply_maintenance(minutes, None)
         _run(lora, "deep_sleep", period, window_ends,
              started_ns + period * _NS, joined=True)   # never returns
-    elapsed_s = (time.monotonic_ns() - started_ns) / 1e9
-    _deep_sleep(max(1, period - elapsed_s))
+    if on_grid:
+        step = schedule.rtc_period(period, config.sleep_clock_ppm())
+        nxt = schedule.next_slot(slot, time.time(), step)
+        print(f"[power] woke {late:+.1f}s after the slot; next slot in "
+              f"{nxt - time.time():.1f}s")
+        _deep_sleep(nxt - time.time(), nxt)
+    else:
+        print(f"[power] wake slot not usable (stored {slot}, now {now}); "
+              "fixed sleep")
+        elapsed_s = (time.monotonic_ns() - started_ns) / 1e9
+        _deep_sleep(max(1, period - elapsed_s))
 
 
 def main():
@@ -398,6 +433,8 @@ def main():
     print(f"  JoinEUI:  {joineui}")
     print(f"  Region:   {REGION}  DR: {DATA_RATE}  Port: {UPLINK_PORT}  Period: {period}s")
     print(f"  Power:    {mode}  (maintenance downlink: FPort {MAINT_PORT})")
+    # Read at cold boot, with Wi-Fi up, so a bad value fails where it shows.
+    print(f"  Sleep clock correction: {config.sleep_clock_ppm():+d} ppm")
     if mode == "deep_sleep" and not board_hw.has_alarm():
         print("  WARNING:  this build has no `alarm` module; deep_sleep "
               "falls back to wifi_window (Wi-Fi off, no deep sleep)")

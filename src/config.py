@@ -124,6 +124,25 @@ def uplink_period_seconds():
         )
     return n
 
+def sleep_clock_ppm():
+    """How fast the deep-sleep clock runs (ppm, + = fast). Default 0.
+
+    The ESP32-S3 times deep sleep with its RC oscillator; the board's RTC
+    and the wake alarm both run from it, so the error can't be seen from
+    the board itself — it is measured from TTN uplink times.
+    """
+    raw = _opt("LORA_SLEEP_CLOCK_PPM")
+    if not raw:
+        return 0
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        raise RuntimeError(f"LORA_SLEEP_CLOCK_PPM must be an int; got {raw!r}")
+    if abs(n) > 100000:
+        raise RuntimeError("LORA_SLEEP_CLOCK_PPM must be within +-100000 (10 %)")
+    return n
+
+
 def _opt(key):
     """Optional setting: None when absent, "" when explicitly empty."""
     val = _parse().get(key)

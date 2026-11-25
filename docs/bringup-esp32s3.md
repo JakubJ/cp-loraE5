@@ -18,7 +18,9 @@ measurements](#current-measurements-2026-11-24-usb-power-no-battery).
 Done: steps 0–2 except the battery channel; step 4 including a 7-hour
 overnight run ([Night run](#night-run-2026-11-2425-deep_sleep-usb-power));
 step 5 (maintenance downlink in deep sleep), which also settles step 3's
-parser question. Not done: 6, 7, everything that needs the LiPo.
+parser question; step 6 (answer: no Web Workflow without
+`CIRCUITPY_WIFI_SSID`); the schedule-drift fix (clock correction not yet
+deployed). Not done: 7, everything that needs the LiPo.
 
 ## 0. Wiring, unpowered
 
@@ -103,6 +105,21 @@ captured — `watch.py` attached after it.
       not subtracted).
 - [x] Long run: 7 h 13 min overnight, 86 uplinks, one session, no FCnt gaps,
       no rejoin (2026-11-24/25, see [Night run](#night-run-2026-11-2425-deep_sleep-usb-power)).
+- [x] **Schedule drift fixed in two steps** (2026-11-25):
+      1. `src/schedule.py`: each wake sleeps until the next slot of an
+         absolute RTC grid kept in `alarm.sleep_memory`, instead of a fixed
+         length. Deployed 08:58; from 09:32 the RTC check passed on every
+         wake (no fallback) — the RTC survives deep sleep. The +5.7 s per
+         cycle is gone, but the gaps became **296.22 s** (16 cycles
+         09:27–10:46, min 293.6, max 298.6; the jitter is the whole-second
+         `time.time()`): the RTC and the wake alarm run from the RC
+         oscillator, which is ~12760 ppm fast on this board. Last night's
+         305.65 s was therefore ~296 s of sleep plus ~9.5 s of wake.
+      2. `LORA_SLEEP_CLOCK_PPM` stretches the grid by the measured error
+         (host simulation: 300.13 s mean). **Not deployed yet** — set
+         `LORA_SLEEP_CLOCK_PPM = "12760"` on the board with the deploy, then
+         check an hour of gaps on TTN. The RC error drifts with temperature;
+         re-measure in the final enclosure.
 - [ ] Current on the battery lead: deep-sleep floor, and the wake pulse length.
       On USB only so far (see below): floor ~0 mA on a second meter (the
       42 mA was the first meter's own draw), wake pulse ~20–30 s at ~100 mA.
@@ -208,14 +225,27 @@ downlinks).
 
 ## 6. `deep_sleep` without firmware Wi-Fi — costs 1 join
 
-- [ ] In `settings.toml` rename `CIRCUITPY_WIFI_SSID`/`PASSWORD` to
-      `LORA_WIFI_SSID`/`PASSWORD` (keep `CIRCUITPY_WEB_API_PASSWORD`),
-      power-cycle.
-- [ ] Does the Web Workflow answer during the power-on window when `code.py`
-      made the connection? If **no**: go back to step 4's configuration and
-      record that the Web Workflow needs `CIRCUITPY_WIFI_SSID`.
-- [ ] If yes: measure the wake pulse again; it should be shorter than in
-      step 4 (no association per wake).
+**Result 2026-11-25: no Web Workflow without `CIRCUITPY_WIFI_SSID`.** Back
+to step 4's configuration. Cost: 3 joins (09:00, 09:06 USB re-plug, 09:17).
+
+- [x] Renamed `CIRCUITPY_WIFI_SSID`/`PASSWORD` to `LORA_WIFI_SSID`/`PASSWORD`
+      over the Web Workflow during a maintenance window, power-cycled at
+      08:59.
+- [x] Web Workflow during the power-on window: **no**. `code.py` connected
+      (ping answered at 172.28.3.14) but port 80 refused connections.
+      Over the USB serial REPL: after Ctrl-C, "Code done running" dropped
+      the connection `code.py` had made (`ipv4_address None`); a manual
+      `wifi.radio.connect()` from the REPL got the address back, port 80
+      still refused. `os.getenv("CIRCUITPY_WEB_API_PASSWORD")` was set,
+      `CIRCUITPY_WIFI_SSID` was not — on 10.3.2 the firmware starts the
+      HTTP server only with the SSID set.
+- [x] Renamed back over the serial REPL (`storage.remount("/", False)`
+      works there because `boot.py` disabled the USB drive), power bank
+      again: Web Workflow answered at 09:16:39.
+- Idea, not done: a maintenance downlink could write `CIRCUITPY_WIFI_SSID`
+  into `settings.toml` and reset, and the window end rename it back — the
+  low wake cost of `LORA_WIFI_*` with remote access on demand. Needs a
+  writable filesystem from `boot.py` and a join-free path after such resets.
 
 ## 7. 24-hour run
 
@@ -231,5 +261,6 @@ downlinks).
 | Exact downlink line format on E5 firmware 4.0.11 | 3 — `parse_downlink()` accepts it (step 5, 2026-11-25); raw line not captured |
 | Does the E5 stay asleep (no random wakes) with the pull-up? | 4 (current, TTN) — no extra draw seen on USB, 2026-11-24; 7 h with no session loss |
 | Deep-sleep current and wake energy | 4, 6 — USB only so far: ~0 mA on a second meter (the 42 mA was the KM003C's own draw), ~20–30 s wake burst |
-| Web Workflow without `CIRCUITPY_WIFI_SSID`? | 6 |
+| Web Workflow without `CIRCUITPY_WIFI_SSID`? | 6 — **no** (2026-11-25) |
+| Does the RTC survive deep sleep? How accurate is the sleep clock? | 4 — yes; ~12760 ppm fast (RC oscillator), corrected by `LORA_SLEEP_CLOCK_PPM` |
 | Does `wifi.radio.enabled = True` + `connect()` restore the Web Workflow? | 5 — **yes** (2026-11-25, with `CIRCUITPY_WIFI_*` set) |

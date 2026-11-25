@@ -109,8 +109,12 @@ One gitignored file at the CIRCUITPY root, read by three different things:
    connects at **every** boot, deep-sleep wakes included, and `code.py` only
    waits for `wifi.radio.connected`. Without it, `code.py` connects itself
    (`_wifi_on()`) with `LORA_WIFI_SSID`/`LORA_WIFI_PASSWORD` for the power-on
-   window and maintenance windows — whether the Web Workflow serves on such a
-   connection is unverified (bring-up step 6). `boot.py` does no networking
+   window and maintenance windows — but then **there is no Web Workflow**:
+   on 10.3.2 the firmware starts its HTTP server only when
+   `CIRCUITPY_WIFI_SSID` is set, and a connection from `code.py` or the REPL
+   doesn't start it (port 80 refused, verified 2026-11-25). Such a board can
+   only be changed over USB. Also, "Code done running" drops a connection
+   made by user code. `boot.py` does no networking
    at all: it only calls `storage.disable_usb_drive()`, which hands the
    filesystem to CircuitPython and the Web Workflow (uploads get HTTP 409
    while a computer has the drive mounted); the trade-off is that USB shows no
@@ -230,8 +234,13 @@ uplink costs < 0.01 mAh. Levers:
   keep the same DevAddr with continuous FCnt and no join (on USB power).
   With `CIRCUITPY_WIFI_SSID` set, the firmware associates on every wake
   before `code.py` switches Wi-Fi off — seen as a ~20–30 s ~100 mA burst
-  per wake, and as a steady +5.7 s per cycle schedule drift (wake-to-`code.py`
-  time isn't subtracted from the sleep). On USB power the sleep floor reads
+  per wake. **Schedule:** a fixed sleep drifted +5.7 s per cycle (the boot
+  before `code.py` isn't measurable from `code.py`), so `src/schedule.py`
+  keeps an absolute grid of RTC slots in `alarm.sleep_memory` (the RTC
+  survives deep sleep, verified 2026-11-25). The RTC and the wake alarm run
+  from the RC oscillator during sleep, ~1.3 % fast on this board (300 s →
+  296.2 s, 2026-11-25); `LORA_SLEEP_CLOCK_PPM` stretches the grid to match.
+  The board can't see that error itself — measure it from TTN uplink times. On USB power the sleep floor reads
   ~0 mA on a plain USB meter; the 42 mA seen earlier was the POWER-Z
   KM003C's own draw, which it takes from the measured line. The µA figure
   on the battery is still open. Calling `alarm.exit_and_deep_sleep_until_alarms()` from the
