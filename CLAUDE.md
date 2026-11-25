@@ -244,7 +244,10 @@ uplink costs < 0.01 mAh. Levers:
   survives deep sleep, verified 2026-11-25). The RTC and the wake alarm run
   from the RC oscillator during sleep, ~1.3 % fast on this board (300 s →
   296.2 s, 2026-11-25); `LORA_SLEEP_CLOCK_PPM` stretches the grid to match.
-  The board can't see that error itself — measure it from TTN uplink times. On USB power the sleep floor reads
+  The board can't see that error itself — measure it from TTN uplink times.
+  **Verified 2026-11-25** with `LORA_SLEEP_CLOCK_PPM = "12760"`: 299.85 s
+  mean over 12 deep-sleep cycles (298.7–300.6 s). The first wake after a
+  window is ~+9 s (that sleep is timed from the window, not the grid). On USB power the sleep floor reads
   ~0 mA on a plain USB meter; the 42 mA seen earlier was the POWER-Z
   KM003C's own draw, which it takes from the measured line. The µA figure
   on the battery is still open. Calling `alarm.exit_and_deep_sleep_until_alarms()` from the

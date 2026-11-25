@@ -19,8 +19,9 @@ Done: steps 0–2 except the battery channel; step 4 including a 7-hour
 overnight run ([Night run](#night-run-2026-11-2425-deep_sleep-usb-power));
 step 5 (maintenance downlink in deep sleep), which also settles step 3's
 parser question; step 6 (answer: no Web Workflow without
-`CIRCUITPY_WIFI_SSID`); the schedule-drift fix (clock correction not yet
-deployed). Not done: 7, everything that needs the LiPo.
+`CIRCUITPY_WIFI_SSID`); the schedule-drift fix (299.85 s mean with
+`LORA_SLEEP_CLOCK_PPM = "12760"`). Not done: 7, everything that needs the
+LiPo. Joins on 2026-11-25: 09:00, 09:06, 09:17, 11:17, 13:33.
 
 ## 0. Wiring, unpowered
 
@@ -125,7 +126,14 @@ captured — `watch.py` attached after it.
          seconds`, ms), and CircuitPython floats are single precision — at
          ~9.5e8 s they resolve 64 s. The host test used CPython doubles.
          Fixed with integer ms throughout; the host test now asserts ints
-         and models float32 for the alarm length. **Not deployed yet.**
+         and models float32 for the alarm length.
+      4. **Verified** (commit 7f404d4, checked on the device REPL, then
+         power-cycled 13:33, DevAddr `260B081C`): 12 deep-sleep cycles
+         13:49:11 → 14:49:09, mean **299.85 s**, min 298.74, max 300.63 —
+         −2 s per hour, against +68 s/h before the grid and −45 s/h with
+         the grid alone. The remaining −0.15 s/cycle (~500 ppm) is within
+         what temperature moves the RC oscillator; 13260 ppm would centre
+         it, not worth a join now.
 - [ ] Current on the battery lead: deep-sleep floor, and the wake pulse length.
       On USB only so far (see below): floor ~0 mA on a second meter (the
       42 mA was the first meter's own draw), wake pulse ~20–30 s at ~100 mA.
@@ -268,5 +276,5 @@ to step 4's configuration. Cost: 3 joins (09:00, 09:06 USB re-plug, 09:17).
 | Does the E5 stay asleep (no random wakes) with the pull-up? | 4 (current, TTN) — no extra draw seen on USB, 2026-11-24; 7 h with no session loss |
 | Deep-sleep current and wake energy | 4, 6 — USB only so far: ~0 mA on a second meter (the 42 mA was the KM003C's own draw), ~20–30 s wake burst |
 | Web Workflow without `CIRCUITPY_WIFI_SSID`? | 6 — **no** (2026-11-25) |
-| Does the RTC survive deep sleep? How accurate is the sleep clock? | 4 — yes; ~12760 ppm fast (RC oscillator), corrected by `LORA_SLEEP_CLOCK_PPM` |
+| Does the RTC survive deep sleep? How accurate is the sleep clock? | 4 — yes; ~12760 ppm fast (RC oscillator), corrected by `LORA_SLEEP_CLOCK_PPM`: 299.85 s mean |
 | Does `wifi.radio.enabled = True` + `connect()` restore the Web Workflow? | 5 — **yes** (2026-11-25, with `CIRCUITPY_WIFI_*` set) |
