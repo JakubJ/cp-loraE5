@@ -12,10 +12,10 @@ only on for a 10-minute window after power-on, or when a **TTN downlink opens
 a maintenance window** — see [Power](#power-consumption) and
 [Maintenance window](#maintenance-window-via-downlink).
 
-> **Status (2026-11-24): running on the ESP32-S3, bring-up in progress.**
-> Init, join, uplinks and the deep-sleep wake path work on the board (USB
-> power); battery sense, downlinks and battery current are still to be
-> verified — see [`docs/bringup-esp32s3.md`](docs/bringup-esp32s3.md). Everything marked
+> **Status (2026-11-25): running on the ESP32-S3, bring-up in progress.**
+> Init, join, uplinks, the deep-sleep wake path (7 h overnight, one session)
+> and the maintenance downlink work on the board (USB power); battery sense
+> and battery current are still to be verified — see [`docs/bringup-esp32s3.md`](docs/bringup-esp32s3.md). Everything marked
 > *verified* below was verified on the Pico 2 W with the same LoRa-E5, TTN
 > application and gateway. The Pico 2 W is still supported
 > ([Legacy](#legacy-raspberry-pi-pico-2-w)).
@@ -151,9 +151,14 @@ logs `[downlink] port 10 data 0A` and `[maint] Wi-Fi window open for 10 min`,
 stays awake with Wi-Fi on, keeps sending on schedule, and goes back to sleep
 when the window ends. No power-cycle and no join.
 
-The downlink line format (`+MSGHEX: PORT: 10; RX: "0A"`) comes from the Seeed
-AT spec and is not yet confirmed on this firmware; an unparseable line is
-ignored, it never breaks the uplink. Sending downlinks needs an API key with
+The window is checked only after each uplink, so it ends at the first uplink
+after the requested minutes (10 min can become up to 15). **Verified on the
+ESP32-S3 in `deep_sleep` (2026-11-25):** `0A` on FPort 10 brought the Web
+Workflow back ~30 s after the uplink, uplinks continued in the same session,
+and the board went back to deep sleep afterwards without a join. The parser
+(`+MSGHEX: PORT: 10; RX: "0A"`, from the Seeed AT spec) accepts the line E5
+firmware 4.0.11 sends; an unparseable line is ignored, it never breaks the
+uplink. Sending downlinks needs an API key with
 "write downlink application traffic", or the Console — the read-only key does
 not allow it.
 
@@ -213,7 +218,8 @@ with Wi-Fi on.
 - `CIRCUITPY_WIFI_SSID` / `CIRCUITPY_WIFI_PASSWORD`: the firmware connects at
   *every* boot, including every deep-sleep wake, before `code.py` switches it
   off again. Simple and the Web Workflow is guaranteed, but it costs an
-  association (~1–3 s at ~100 mA, not yet measured) every 5 minutes.
+  association every 5 minutes (seen as a ~20–30 s burst at ~100 mA on USB
+  power, 2026-11-24).
 - `LORA_WIFI_SSID` / `LORA_WIFI_PASSWORD` instead: the firmware stays off
   the air, and `code.py` connects only for the power-on window and for
   maintenance. Whether the Web Workflow comes up on a connection made from

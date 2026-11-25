@@ -7,17 +7,18 @@ per 24 h, see README) is spent deliberately. Watch the node through TTN
 Mark each step with the date and result when done; move verified facts into
 README/CLAUDE.md. All times below are Europe/Prague (CET, UTC+1).
 
-## Status 2026-11-24
+## Status 2026-11-25
 
 Board: XIAO ESP32-S3 Plus, MAC `28:84:85:8A:C0:2C`, Web Workflow at
 `172.28.3.14`, hostname `cpy-esp32_s3_sense-2884858ac02c`. All current
-readings were taken with a POWER-Z USB-C meter between a USB-C power bank
-and the XIAO's USB-C, **no battery fitted** — see [Current
+readings were taken with USB-C meters between a USB-C power bank and the
+XIAO's USB-C, **no battery fitted** — see [Current
 measurements](#current-measurements-2026-11-24-usb-power-no-battery).
 
-Done: steps 0–2 except the battery channel, step 4's wake path (on USB
-power, ~10 min, not the 1-hour run). Not done: step 3 (downlink), 5, 6, 7,
-everything that needs the LiPo.
+Done: steps 0–2 except the battery channel; step 4 including a 7-hour
+overnight run ([Night run](#night-run-2026-11-2425-deep_sleep-usb-power));
+step 5 (maintenance downlink in deep sleep), which also settles step 3's
+parser question. Not done: 6, 7, everything that needs the LiPo.
 
 ## 0. Wiring, unpowered
 
@@ -74,6 +75,11 @@ On USB power is fine here.
 
 Still in `always_on`, so nothing changes state.
 
+**Skipped (2026-11-25):** the board was already in `deep_sleep`, and step 5
+showed that `parse_downlink()` understands the E5's downlink line on
+firmware 4.0.11 (the window opened). The raw `+MSGHEX` line itself was not
+captured — `watch.py` attached after it.
+
 - [ ] TTN Console → Messaging → Downlink: FPort `10`, payload `0A`.
 - [ ] After the next uplink the REPL shows `[downlink] port 10 data 0A` and
       `[maint] Wi-Fi is always on in this mode; downlink ignored`.
@@ -94,16 +100,28 @@ Still in `always_on`, so nothing changes state.
       21:09:42 FCnt 2 (last before sleep), 21:14:44 FCnt 3, 21:19:49 FCnt 4.
       The E5 keeps its session across the XIAO's deep sleep.
       Drift: +2 s, then +5 s per cycle (boot + firmware Wi-Fi association are
-      not subtracted). Still to do: the 1-hour run.
+      not subtracted).
+- [x] Long run: 7 h 13 min overnight, 86 uplinks, one session, no FCnt gaps,
+      no rejoin (2026-11-24/25, see [Night run](#night-run-2026-11-2425-deep_sleep-usb-power)).
 - [ ] Current on the battery lead: deep-sleep floor, and the wake pulse length.
-      On USB only so far (see below): floor 42 mA, wake pulse ~20–30 s at
-      ~100 mA. The battery measurement is what counts.
+      On USB only so far (see below): floor ~0 mA on a second meter (the
+      42 mA was the first meter's own draw), wake pulse ~20–30 s at ~100 mA.
+      The battery measurement is what counts.
 
 ### Current measurements 2026-11-24 (USB power, no battery)
 
-POWER-Z meter between a USB-C power bank and the XIAO. The power bank only
-enables VBUS while a sink is attached, so the meter cannot be read with no
-load, and its own consumption is unknown.
+POWER-Z KM003C meter between a USB-C power bank and the XIAO. The power
+bank only enables VBUS while a sink is attached, so the meter cannot be read
+with no load.
+
+> **Correction (2026-11-24 evening): the 42 mA floor is the meter, not the
+> board.** The KM003C powers itself from the measured line unless its
+> auxiliary USB-C port is supplied, and that draw shows up in its reading
+> (its display goes off when the board is unplugged). With a different USB
+> meter the same setup reads 40–70 mA during the power-on window, one
+> ~100 mA spike at the first sleep-wake uplink, and **~0 mA in deep sleep**
+> (below that meter's resolution). Subtract ~40 mA from every row below;
+> the µA floor still needs a multimeter on the battery lead.
 
 | State | XIAO + E5 | XIAO alone |
 |---|---|---|
@@ -116,11 +134,10 @@ Conclusions:
 
 - The E5 mini adds nothing measurable in sleep: the 42 mA floor is the
   same with and without it. No LEDs are lit on either board.
-- The ESP32-S3 really deep-sleeps (42 mA < 73 mA awake without Wi-Fi), so
-  the floor comes from outside the chip: the XIAO's USB input path (charger
-  IC with no battery, regulator) and/or the meter itself. Seeed's 33.5 µA is
-  specified on the battery. **Measure on the LiPo with a multimeter in series
-  on BAT+ before drawing conclusions.**
+- The ESP32-S3 really deep-sleeps (42 mA < 73 mA awake without Wi-Fi), and
+  the 42 mA floor turned out to be the meter itself (see the correction
+  above). Seeed's 33.5 µA is specified on the battery. **Measure on the LiPo
+  with a multimeter in series on BAT+ for the real floor.**
 - `alarm.exit_and_deep_sleep_until_alarms()` typed into the Web Workflow
   REPL does **not** deep-sleep: 97 mA steady, board unreachable, needed a
   power-cycle. Test deep sleep from `code.py` only, with no REPL attached.
@@ -128,16 +145,66 @@ Conclusions:
   cold boot, then 240 s sleep / 60 s awake without Wi-Fi.)
 - Uplink 22:10 (FCnt 0 after a join) never reached TTN although the E5
   reported `+MSGHEX: Done`; FCnt 1 arrived. Occasional loss, not a pattern
-  so far.
+  so far (none lost in the night run).
+
+### Night run 2026-11-24/25 (`deep_sleep`, USB power)
+
+Power-cycled at ~22:40 with `LORA_POWER_MODE = "deep_sleep"` and
+`CIRCUITPY_WIFI_*` set (firmware Wi-Fi on every wake), battery sense off.
+Data from the TTN Storage Integration:
+
+| | |
+|---|---|
+| Uplinks | 86, 22:40:59 → 05:53:59, all DevAddr `260BA913`, FCnt 0–85, **no gaps, no rejoin** |
+| Interval | mean 305.65 s, median 305.79, min 299.99, max 306.80, σ 0.88 s; none outside 290–330 s |
+| Payload | 0 × `decoded_payload: null`; temperature 23.9–34.9 °C (mean 26.2, settles near room temperature) |
+| Radio | SF7 only; uplink airtime 4.43 s overnight (~14.6 s per 24 h at this rate) |
+| Gateways | `eui-3133303720005200` heard 85 of 86 at −38…−44 dBm; a distant gateway (32, −113…−117 dBm) and Packet Broker (16, −118…−121 dBm) covered the rest |
+
+Findings:
+
+- **The wake path is solid:** 7 hours of deep-sleep wakes on one session,
+  the E5 kept its session and FCnt throughout.
+- **Schedule drift +5.7 s per cycle**, very steady: the time from wake to
+  `code.py` (boot + firmware Wi-Fi association) is not subtracted from the
+  sleep. ~283 uplinks/day instead of 288. While the board stays awake (the
+  maintenance window below) the interval is exactly 300 s, which confirms
+  the cause. Fix: sleep until the next 5-minute mark of a clock that runs
+  through deep sleep instead of a fixed length.
+- Joins on 2026-11-24 (20:31, 20:49, 20:59, 22:10, 22:23, 22:40): 6 × at most
+  1.48 s (SF12) ≈ 9 s, plus uplinks — well inside 30 s per 24 h.
 
 ## 5. Maintenance downlink in deep sleep — no join
 
-- [ ] Downlink FPort `10`, payload `05`.
-- [ ] Within one period the board answers on `/cp/version.json`; `watch.py`
-      shows `[maint] Wi-Fi window open for 5 min`.
-- [ ] Deploy something harmless during the window? **No** — a reload is a join.
-      Just read the REPL.
-- [ ] After the window: Wi-Fi off, deep sleep resumes, same `dev_addr` in TTN.
+Done 2026-11-25 on USB power, board in `deep_sleep` with `CIRCUITPY_WIFI_*`
+set (sent from the TTN Console; the host's read-only API key can't queue
+downlinks).
+
+- [x] Downlink FPort `10`, payload `0A` (10 min) — queued in the Console,
+      delivered after the 08:16:45 uplink (FCnt 113).
+- [x] The board answered on `/cp/version.json` at 08:17:14, ~30 s after the
+      uplink: `_wifi_on()` from `code.py` (with `wifi.radio.enabled = True`
+      after the wake path had switched it off) brings the Web Workflow back.
+      The `[maint]` line itself was not captured — `watch.py` attached later
+      and showed the in-window uplink 08:21:45
+      (`[uplink] temp=35.9C vbat=n/a -> 01670167`, `+MSGHEX: Done`,
+      `+LOWPOWER: SLEEP`).
+- [x] Deploy something harmless during the window? **No** — a reload is a
+      join. Only read the REPL.
+- [x] During the window: uplinks 08:21:45, 08:26:45, 08:31:45 (FCnt 114–116),
+      exactly 300 s apart, chip 36–41 °C.
+- [x] After the window: the board dropped off the network at 08:32:01, the
+      next uplink came after a deep sleep at 08:37:04 (FCnt 117, 29.9 °C),
+      same DevAddr `260BA913`, no join.
+- Window length is rounded **up to the next uplink**: the window is only
+  checked after an uplink, so 10 min opened ~5 s after an uplink became
+  ~15 min (it ended 5 s after the 08:26:45 uplink). Harmless; ask for one
+  minute less if the length matters.
+- The first sleep after the window took 319 s (08:31:45 → 08:37:04) instead
+  of the usual ~305.7 s — ~14 s extra, cause unknown (Wi-Fi shutdown, or
+  association at the first wake). Watch whether it repeats.
+- Repeated later the same morning: a second Console downlink, Wi-Fi came up
+  again.
 
 ## 6. `deep_sleep` without firmware Wi-Fi — costs 1 join
 
@@ -161,8 +228,8 @@ Conclusions:
 | Question | Step |
 |---|---|
 | Does `GPIO10` (`ADC_BAT`) sense the battery on the Plus? | 2 |
-| Exact downlink line format on E5 firmware 4.0.11 | 3 |
-| Does the E5 stay asleep (no random wakes) with the pull-up? | 4 (current, TTN) — no extra draw seen on USB, 2026-11-24 |
-| Deep-sleep current and wake energy | 4, 6 — USB only so far: 42 mA floor (not the chip), ~20–30 s wake burst |
+| Exact downlink line format on E5 firmware 4.0.11 | 3 — `parse_downlink()` accepts it (step 5, 2026-11-25); raw line not captured |
+| Does the E5 stay asleep (no random wakes) with the pull-up? | 4 (current, TTN) — no extra draw seen on USB, 2026-11-24; 7 h with no session loss |
+| Deep-sleep current and wake energy | 4, 6 — USB only so far: ~0 mA on a second meter (the 42 mA was the KM003C's own draw), ~20–30 s wake burst |
 | Web Workflow without `CIRCUITPY_WIFI_SSID`? | 6 |
-| Does `wifi.radio.enabled = True` + `connect()` restore the Web Workflow? | 5 |
+| Does `wifi.radio.enabled = True` + `connect()` restore the Web Workflow? | 5 — **yes** (2026-11-25, with `CIRCUITPY_WIFI_*` set) |

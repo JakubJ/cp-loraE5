@@ -15,10 +15,11 @@ The Things Network v3 via a Seeed Wio-E5 mini (LoRa-E5 mini) on UART
 the node ran on a Raspberry Pi Pico 2 W (CircuitPython 10.3.2, no `alarm`
 module, ~30 mA with Wi-Fi off). Everything about the LoRa-E5, TTN, joins,
 airtime and the gateway was verified there and still holds — same E5, same
-TTN device. On the ESP32-S3 (2026-11-24, USB power, no battery yet): init,
-join, uplinks and the deep-sleep wake path (same session, no rejoin) are
-verified; battery sense, downlinks, Wi-Fi from code and battery current are
-**not yet run on the board** — `docs/bringup-esp32s3.md` has the status and
+TTN device. On the ESP32-S3 (2026-11-24/25, USB power, no battery yet):
+init, join, uplinks, the deep-sleep wake path (7 h overnight, same session,
+no rejoin) and the maintenance downlink (Wi-Fi back on from `code.py` with
+`CIRCUITPY_WIFI_*` set) are verified; battery sense, Wi-Fi without
+`CIRCUITPY_WIFI_SSID` and battery current are **not yet run on the board** — `docs/bringup-esp32s3.md` has the status and
 measurements. The Pico is still supported through `src/board_hw.py`.
 
 **There is no build, no linter, and no test suite.** The only way to verify a
@@ -213,10 +214,12 @@ uplink costs < 0.01 mAh. Levers:
   and keeps the board awake on schedule until it ends. `send_hex()` stores
   the downlink, `take_downlink()` hands it out once. Class A: it arrives in
   the RX windows of the next uplink. The line format
-  (`+MSGHEX: PORT: 10; RX: "0A"`) is from the Seeed AT spec, unconfirmed on
-  4.0.11; `parse_downlink()` returns None for anything else, so a format
-  surprise loses the downlink, never the uplink. In `always_on` it is logged
-  and ignored.
+  (`+MSGHEX: PORT: 10; RX: "0A"`) is from the Seeed AT spec; on 4.0.11 the
+  parser accepts what the E5 sends (window opened, 2026-11-25 — the raw line
+  was not captured). `parse_downlink()` returns None for anything else, so a
+  format surprise loses the downlink, never the uplink. In `always_on` it is
+  logged and ignored. The window end is checked only after an uplink, so it
+  lasts until the first uplink after the requested minutes.
 - **`deep_sleep`:** same window, then `alarm.exit_and_deep_sleep_until_alarms`
   between uplinks. Each wake re-runs `code.py`; `_woke_from_deep_sleep()`
   (a `TimeAlarm` in `alarm.wake_alarm`) routes it to `_after_deep_sleep()`,
@@ -227,9 +230,11 @@ uplink costs < 0.01 mAh. Levers:
   keep the same DevAddr with continuous FCnt and no join (on USB power).
   With `CIRCUITPY_WIFI_SSID` set, the firmware associates on every wake
   before `code.py` switches Wi-Fi off — seen as a ~20–30 s ~100 mA burst
-  per wake. On USB power the sleep floor reads 42 mA with or without the E5,
-  outside the chip (charger/regulator path or meter); the battery figure is
-  still open. Calling `alarm.exit_and_deep_sleep_until_alarms()` from the
+  per wake, and as a steady +5.7 s per cycle schedule drift (wake-to-`code.py`
+  time isn't subtracted from the sleep). On USB power the sleep floor reads
+  ~0 mA on a plain USB meter; the 42 mA seen earlier was the POWER-Z
+  KM003C's own draw, which it takes from the measured line. The µA figure
+  on the battery is still open. Calling `alarm.exit_and_deep_sleep_until_alarms()` from the
   Web Workflow REPL does not really sleep (97 mA, needed a power-cycle) —
   test sleep from `code.py` with no REPL attached.
   CircuitPython simulates deep sleep while USB is connected to a host or a
