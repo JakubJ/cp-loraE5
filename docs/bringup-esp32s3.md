@@ -116,10 +116,16 @@ captured — `watch.py` attached after it.
          oscillator, which is ~12760 ppm fast on this board. Last night's
          305.65 s was therefore ~296 s of sleep plus ~9.5 s of wake.
       2. `LORA_SLEEP_CLOCK_PPM` stretches the grid by the measured error
-         (host simulation: 300.13 s mean). **Not deployed yet** — set
-         `LORA_SLEEP_CLOCK_PPM = "12760"` on the board with the deploy, then
-         check an hour of gaps on TTN. The RC error drifts with temperature;
-         re-measure in the final enclosure.
+         (host simulation: 300.13 s mean). The RC error drifts with
+         temperature; re-measure in the final enclosure.
+      3. **First deploy failed** (commit f6692d8, power-cycled 11:17,
+         `LORA_SLEEP_CLOCK_PPM = "12760"` on the board): gaps 308, 305,
+         305, 306 s, then a repeating 211 / 401 / 337 / 275 s pattern from
+         11:47. Cause: that version kept slots as floats (`time.time() +
+         seconds`, ms), and CircuitPython floats are single precision — at
+         ~9.5e8 s they resolve 64 s. The host test used CPython doubles.
+         Fixed with integer ms throughout; the host test now asserts ints
+         and models float32 for the alarm length. **Not deployed yet.**
 - [ ] Current on the battery lead: deep-sleep floor, and the wake pulse length.
       On USB only so far (see below): floor ~0 mA on a second meter (the
       42 mA was the first meter's own draw), wake pulse ~20–30 s at ~100 mA.

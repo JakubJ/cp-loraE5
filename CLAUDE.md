@@ -39,7 +39,11 @@ Never mix them up:
   arguments** and ignores a positional `"replace"` (it still raises
   `UnicodeError`) — use `_to_text()` in `src/lora_e5.py`, never
   `decode(..., errors=...)`. Code that runs fine under CPython can still crash
-  on-device.
+  on-device. **Floats are single precision** (~7 digits): `time.time()`
+  (~9.5e8 after a power-cycle, RTC starts at 2000-01-01) as a float
+  resolves only 64 s — on 2026-11-25 that scrambled the deep-sleep slots
+  into 211–401 s gaps while the host test passed. Keep clock arithmetic in
+  ints (`time.time() * 1000`, `monotonic_ns()`).
 - **Host-testable on-device code:** `src/cayennelpp.py` and
   `src/lora_e5.py` (`parse_downlink()`, `_redact()`) import no hardware
   modules — keep it that way. For control-flow changes in `code.py`, a host

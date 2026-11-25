@@ -168,12 +168,13 @@ def _stored_slot():
         return None
 
 
-def _deep_sleep(seconds, slot=None):
+def _deep_sleep(seconds, slot_ms=None):
     """Deep-sleep the board; code.py starts over when the alarm fires.
 
-    `slot` is the RTC time (time.time()) the wake is aimed at; it is kept in
-    alarm.sleep_memory so the wake can stay on the grid (src/schedule.py).
-    Without one, it is now + seconds.
+    `slot_ms` is the RTC time (time.time() * 1000, an int) the wake is aimed
+    at; it is kept in alarm.sleep_memory so the wake can stay on the grid
+    (src/schedule.py). Without one, it is now + seconds. Never compute it
+    in floats: they are single precision on CircuitPython.
 
     While USB is connected to a host — or a Web Workflow REPL is attached —
     CircuitPython only simulates deep sleep (same behaviour, no power saving).
@@ -186,9 +187,9 @@ def _deep_sleep(seconds, slot=None):
         return
     import alarm
     try:
-        if slot is None:
-            slot = time.time() + seconds
-        alarm.sleep_memory[0:schedule.SIZE] = schedule.pack(slot)
+        if slot_ms is None:
+            slot_ms = time.time() * 1000 + int(seconds * 1000)
+        alarm.sleep_memory[0:schedule.SIZE] = schedule.pack(slot_ms)
     except Exception as e:   # no RTC / sleep_memory: the wake falls back
         print(f"[power] could not store the wake slot: {e}")
     print(f"[power] deep sleep {seconds:.1f}s")
@@ -343,8 +344,9 @@ def _uplink_loop(lora, mode, period, window_ends, next_ns):
         if left_ns > 0:
             if mode == "deep_sleep" and window_ends is None:
                 # left_ns is crystal time; the sleep runs on the RC clock
-                _deep_sleep(schedule.rtc_period(left_ns / _NS,
-                                                config.sleep_clock_ppm()))
+                left_ms = schedule.stretch_ms(left_ns // 1_000_000,
+                                              config.sleep_clock_ppm())
+                _deep_sleep(left_ms / 1000)
                 # returns only without `alarm`
             _sleep(left_ns / _NS)
         else:
@@ -381,9 +383,9 @@ def _after_deep_sleep(period, appkey, joineui, started_ns):
     be trusted, it falls back to the period minus this run's time, which
     leaves the boot (~5 s) added per cycle.
     """
-    now = time.time()
-    slot = _stored_slot()
-    on_grid, late = schedule.check_wake(now, slot)
+    now_ms = time.time() * 1000      # ints only: floats are single precision
+    slot_ms = _stored_slot()
+    on_grid, late_ms = schedule.check_wake(now_ms, slot_ms)
     _wifi_off()
     lora = _new_lora()
     sent = _uplink_once(lora)
@@ -397,13 +399,14 @@ def _after_deep_sleep(period, appkey, joineui, started_ns):
         _run(lora, "deep_sleep", period, window_ends,
              started_ns + period * _NS, joined=True)   # never returns
     if on_grid:
-        step = schedule.rtc_period(period, config.sleep_clock_ppm())
-        nxt = schedule.next_slot(slot, time.time(), step)
-        print(f"[power] woke {late:+.1f}s after the slot; next slot in "
-              f"{nxt - time.time():.1f}s")
-        _deep_sleep(nxt - time.time(), nxt)
+        step_ms = schedule.rtc_period_ms(period, config.sleep_clock_ppm())
+        nxt_ms = schedule.next_slot(slot_ms, time.time() * 1000, step_ms)
+        left_ms = nxt_ms - time.time() * 1000
+        print(f"[power] woke {late_ms // 1000:+d}s after the slot; next slot "
+              f"in {left_ms // 1000}s")
+        _deep_sleep(left_ms / 1000, nxt_ms)
     else:
-        print(f"[power] wake slot not usable (stored {slot}, now {now}); "
+        print(f"[power] wake slot not usable (stored {slot_ms}, now {now_ms}); "
               "fixed sleep")
         elapsed_s = (time.monotonic_ns() - started_ns) / 1e9
         _deep_sleep(max(1, period - elapsed_s))
