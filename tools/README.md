@@ -55,6 +55,37 @@ Both use a hand-rolled WebSocket client: `websockets` (v13+) rejects frames
 containing non-UTF-8 bytes, and `websocket-client` chokes on CircuitPython's
 fragmented window-title frames.
 
+## uplink_report.py
+
+Uplink timing from the TTN Storage Integration, without touching the board.
+In deep sleep TTN's receive times are the only clock that can be trusted.
+
+```bash
+python3 tools/uplink_report.py --app <ttn-app-id> --hours 24 --anchor-fcnt 3 --ppm 12760
+python3 tools/uplink_report.py --app <ttn-app-id> --after 2026-11-25T12:30:00Z --device <dev-id>
+```
+
+It prints:
+- the sessions, where a new DevAddr means a join, with any lost fcnt;
+- the mean, spread and histogram of the gaps;
+- the phase against an ideal `--period` grid, every hour;
+- the mean gap and chip temperature per local hour;
+- the `LORA_SLEEP_CLOCK_PPM` that would centre the grid, computed from the
+  value the board runs with now (`--ppm`);
+- the uplink airtime in the last 24 h.
+
+`--anchor-fcnt` is the first uplink on the deep-sleep grid: 3 after a
+power-on in `deep_sleep` (fcnt 0–2 fall in the Wi-Fi window).
+
+It needs `TTN_API_KEY`, a key with read rights on the application's Storage
+Integration, in the **local** `settings.toml` or the environment. That key
+is host-only and must never go into the board's copy. `--app` and `--device`
+can come from `TTN_APP_ID` / `TTN_DEVICE_ID` in the same file. The key is
+never printed. Storage keeps a limited history, so run the tool within a day
+or so.
+
+## Common to deploy.py, watch.py and repl.py
+
 All three tools default to `pico.local` (a leftover from the first board,
 the Pico 2 W), overridable with `--host` or `$PICO_HOST`. Pass the board's
 IP; `GET /cp/version.json` (no auth) shows which board answers.

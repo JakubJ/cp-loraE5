@@ -7,8 +7,9 @@
 # --- Wi-Fi ---
 # Either CIRCUITPY_WIFI_* (the firmware connects at every boot — including
 # every deep-sleep wake — and starts the Web Workflow), or LORA_WIFI_* (only
-# code.py connects, for the power-on window and maintenance windows; whether
-# the Web Workflow then serves is not yet verified — docs/bringup-esp32s3.md).
+# code.py connects, for the power-on window and maintenance windows — but
+# then there is NO Web Workflow: CircuitPython 10.3.2 starts it only with
+# CIRCUITPY_WIFI_SSID, verified 2026-11-25; changes need USB).
 CIRCUITPY_WIFI_SSID = "your-wifi-ssid"
 CIRCUITPY_WIFI_PASSWORD = "your-wifi-password"
 # LORA_WIFI_SSID = "your-wifi-ssid"
@@ -42,9 +43,11 @@ LORA_POWER_MODE = "always_on"
 # deep_sleep only: how fast the board's sleep clock runs, in ppm. The
 # ESP32-S3 times deep sleep with its internal RC oscillator, not the crystal;
 # on the XIAO ESP32-S3 Plus (2026-11-25) a "300 s" sleep took 296.2 s, i.e.
-# the clock was 12760 ppm fast. Measure: the mean uplink interval T over an
-# hour of deep sleep (TTN Storage), then ppm = (period / T - 1) * 1000000.
-# LORA_SLEEP_CLOCK_PPM = "12760"
+# the clock was ~12900 ppm fast (24 h, 2026-11-26: 299.96 s mean with 12760).
+# Measure the mean uplink interval T over many hours of deep sleep with
+# tools/uplink_report.py --ppm <current value>, which prints the new value:
+# ppm = period * (1 + current/1e6) / T - 1, times 1e6 (current = 0 if unset).
+# LORA_SLEEP_CLOCK_PPM = "12910"
 
 # --- Board overrides (optional; defaults per board in src/board_hw.py) ---
 # Pins are microcontroller.pin names. XIAO ESP32-S3: UART GPIO1/GPIO2,

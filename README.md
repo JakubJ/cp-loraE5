@@ -12,8 +12,9 @@ only on for a 10-minute window after power-on, or when a **TTN downlink opens
 a maintenance window** — see [Power](#power-consumption) and
 [Maintenance window](#maintenance-window-via-downlink).
 
-> **Status (2026-11-25): running on the ESP32-S3, bring-up in progress.**
-> Init, join, uplinks, the deep-sleep wake path (7 h overnight, one session)
+> **Status (2026-11-26): running on the ESP32-S3, bring-up in progress.**
+> Init, join, uplinks, the deep-sleep wake path (24 h, one session, no join,
+> 299.96 s mean — see [Uplink timing](#uplink-timing-in-deep-sleep))
 > and the maintenance downlink work on the board (USB power); battery sense
 > and battery current are still to be verified — see [`docs/bringup-esp32s3.md`](docs/bringup-esp32s3.md). Everything marked
 > *verified* below was verified on the Pico 2 W with the same LoRa-E5, TTN
@@ -232,6 +233,59 @@ with Wi-Fi on.
 attached over the Web Workflow), CircuitPython only *simulates* deep sleep.
 Measure on battery, with USB unplugged.
 
+## Uplink timing in deep sleep
+
+`time.monotonic()` starts over at every deep-sleep wake, so `code.py` can't
+see how long the boot before it took, and a sleep of "period minus the time
+awake" drifted by about +5.7 s per cycle (305.65 s gaps overnight, +68 s per
+hour). The fix has two parts, both in `src/schedule.py`:
+
+1. **An absolute grid of wake slots.** Before sleeping, the board stores
+   the RTC time of the slot it will wake at in `alarm.sleep_memory`
+   (7 bytes: a magic byte and the slot in integer milliseconds). Each wake
+   sleeps until the slot after that one, so a slow boot or a slow uplink
+   delays that uplink only and doesn't carry over. This works because the
+   ESP32-S3's RTC keeps running through deep sleep. A wake far from its
+   stored slot (or one with no slot stored) falls back to the old fixed
+   sleep.
+2. **A sleep-clock correction.** The RTC and the wake alarm both run from
+   the ESP32-S3's internal RC oscillator in deep sleep. On this board that
+   clock is about 1.3% fast, so the grid alone gave 296.2 s gaps. The board
+   can't detect this itself, so the error is measured from TTN's receive
+   times, and `LORA_SLEEP_CLOCK_PPM` stretches the grid to match.
+
+All slot arithmetic uses integers. CircuitPython floats are single
+precision: at `time.time()` ≈ 9.5e8 a float resolves only 64 s, and an
+early float version produced gaps of 211–401 s.
+
+**Measured over 24 h** (2026-11-25/26, USB power bank,
+`LORA_SLEEP_CLOCK_PPM = "12760"`, one session, no join), from
+`tools/uplink_report.py`:
+
+| | Fixed sleep | Grid only | Grid + correction |
+|---|---|---|---|
+| Mean gap | 305.65 s | 296.22 s | **299.96 s** (284 gaps) |
+| Drift | +68 s/h | −45 s/h | **−0.5 s/h** (−12.4 s in 23.8 h) |
+
+The gaps vary by ±1 s (standard deviation 0.74 s, all between 297.3 and
+302.2 s). That is the boot and Wi-Fi association before each uplink, and it
+doesn't accumulate: the phase against an ideal 300 s grid moved
+steadily from 0 to −13 s over the day. Every local hour averaged
+299.8–300.1 s, at night too. Interval and chip temperature don't correlate
+(r = 0.04 over 24–28 °C). The residual −144 ppm means the clock is 12906 ppm
+fast, so `"12910"` would centre it. Indoors that is not worth a power-cycle;
+outdoors, where the temperature swings more, re-measure.
+
+To measure, let the node run in `deep_sleep` for a few hours, then:
+
+```bash
+python3 tools/uplink_report.py --app <ttn-app-id> --hours 24 --anchor-fcnt 3 --ppm 12760
+```
+
+The tool needs a TTN API key with Storage Integration read rights,
+`TTN_API_KEY` in the **local** `settings.toml` (never on the board). See
+[`tools/README.md`](tools/README.md).
+
 ## Repo layout
 
 ```
@@ -246,10 +300,12 @@ src/
   cayennelpp.py      # Cayenne LPP encoder (no hardware imports — host-testable)
   uplink.py          # payload composition + send
   config.py          # settings.toml reader (parses the file directly)
+  schedule.py        # deep-sleep wake-slot grid (pure, host-testable)
 tools/
   deploy.py          # host-side HTTP uploader
   watch.py           # tail the REPL over WebSocket, auto-reconnecting
   repl.py            # one-shot REPL commands / Ctrl-D reload
+  uplink_report.py   # uplink timing from TTN Storage (drift, sleep-clock ppm)
 scripts/
   bootstrap.sh       # re-fetch CircuitPython bundle zip into lib/
   open_serial.sh     # open the /cp/serial/ REPL in a browser

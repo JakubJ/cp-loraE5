@@ -16,7 +16,7 @@ the node ran on a Raspberry Pi Pico 2 W (CircuitPython 10.3.2, no `alarm`
 module, ~30 mA with Wi-Fi off). Everything about the LoRa-E5, TTN, joins,
 airtime and the gateway was verified there and still holds — same E5, same
 TTN device. On the ESP32-S3 (2026-11-24/25, USB power, no battery yet):
-init, join, uplinks, the deep-sleep wake path (7 h overnight, same session,
+init, join, uplinks, the deep-sleep wake path (24 h, same session,
 no rejoin) and the maintenance downlink (Wi-Fi back on from `code.py` with
 `CIRCUITPY_WIFI_*` set) are verified; battery sense, Wi-Fi without
 `CIRCUITPY_WIFI_SSID` and battery current are **not yet run on the board** — `docs/bringup-esp32s3.md` has the status and
@@ -68,6 +68,8 @@ python3 tools/watch.py --seconds 60          # tail the REPL (auto-reconnect)
 python3 tools/repl.py --reload               # Ctrl-D: restart code.py
 python3 tools/repl.py --send 'print(1+1)'    # one-shot REPL command
 ./scripts/open_serial.sh                     # same REPL, in a browser
+python3 tools/uplink_report.py --app <ttn-app-id> --hours 24 --anchor-fcnt 3 --ppm 12760
+                                             # uplink timing from TTN Storage
 ./scripts/bootstrap.sh                       # refetch the CP bundle into lib/
 ```
 
@@ -245,8 +247,11 @@ uplink costs < 0.01 mAh. Levers:
   from the RC oscillator during sleep, ~1.3 % fast on this board (300 s →
   296.2 s, 2026-11-25); `LORA_SLEEP_CLOCK_PPM` stretches the grid to match.
   The board can't see that error itself — measure it from TTN uplink times.
-  **Verified 2026-11-25** with `LORA_SLEEP_CLOCK_PPM = "12760"`: 299.85 s
-  mean over 12 deep-sleep cycles (298.7–300.6 s). The first wake after a
+  **Verified over 24 h (2026-11-25/26)** with `LORA_SLEEP_CLOCK_PPM =
+  "12760"`: 299.96 s mean over 284 gaps (σ 0.74 s, 297.3–302.2 s), phase
+  −12.4 s per day, no join; the full-day residual says 12906 ppm (an hour's
+  sample said ~13260 — measure over many hours). Measure with
+  `tools/uplink_report.py`. The first wake after a
   window is ~+9 s (that sleep is timed from the window, not the grid). On USB power the sleep floor reads
   ~0 mA on a plain USB meter; the 42 mA seen earlier was the POWER-Z
   KM003C's own draw, which it takes from the measured line. The µA figure

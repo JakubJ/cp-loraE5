@@ -7,7 +7,7 @@ per 24 h, see README) is spent deliberately. Watch the node through TTN
 Mark each step with the date and result when done; move verified facts into
 README/CLAUDE.md. All times below are Europe/Prague (CET, UTC+1).
 
-## Status 2026-11-25
+## Status 2026-11-26
 
 Board: XIAO ESP32-S3 Plus, MAC `28:84:85:8A:C0:2C`, Web Workflow at
 `172.28.3.14`, hostname `cpy-esp32_s3_sense-2884858ac02c`. All current
@@ -19,9 +19,11 @@ Done: steps 0–2 except the battery channel; step 4 including a 7-hour
 overnight run ([Night run](#night-run-2026-11-2425-deep_sleep-usb-power));
 step 5 (maintenance downlink in deep sleep), which also settles step 3's
 parser question; step 6 (answer: no Web Workflow without
-`CIRCUITPY_WIFI_SSID`); the schedule-drift fix (299.85 s mean with
-`LORA_SLEEP_CLOCK_PPM = "12760"`). Not done: 7, everything that needs the
-LiPo. Joins on 2026-11-25: 09:00, 09:06, 09:17, 11:17, 13:33.
+`CIRCUITPY_WIFI_SSID`); the schedule-drift fix; step 7's 24-hour run on
+USB power ([Day run](#day-run-2026-11-2526-deep_sleep-usb-power): no
+join, 299.96 s mean, −0.5 s/h, with `LORA_SLEEP_CLOCK_PPM = "12760"`).
+Not done: everything that needs the LiPo. Joins on 2026-11-25: 09:00,
+09:06, 09:17, 11:17, 13:33; none since.
 
 ## 0. Wiring, unpowered
 
@@ -131,9 +133,9 @@ captured — `watch.py` attached after it.
          power-cycled 13:33, DevAddr `260B081C`): 12 deep-sleep cycles
          13:49:11 → 14:49:09, mean **299.85 s**, min 298.74, max 300.63 —
          −2 s per hour, against +68 s/h before the grid and −45 s/h with
-         the grid alone. The remaining −0.15 s/cycle (~500 ppm) is within
-         what temperature moves the RC oscillator; 13260 ppm would centre
-         it, not worth a join now.
+         the grid alone. Over the full day the residual turned out to be
+         −144 ppm, not this hour's ~500 ppm (see [Day
+         run](#day-run-2026-11-2526-deep_sleep-usb-power)).
 - [ ] Current on the battery lead: deep-sleep floor, and the wake pulse length.
       On USB only so far (see below): floor ~0 mA on a second meter (the
       42 mA was the first meter's own draw), wake pulse ~20–30 s at ~100 mA.
@@ -263,9 +265,78 @@ to step 4's configuration. Cost: 3 joins (09:00, 09:06 USB re-plug, 09:17).
 
 ## 7. 24-hour run
 
-- [ ] Joins per day (TTN Live data / Storage): expect 0 after the first.
-- [ ] Battery voltage trend from TTN Storage.
+- [x] Joins per day: **0** after the power-on join (2026-11-25/26, USB
+      power bank, see below).
+- [ ] Battery voltage trend from TTN Storage (needs the LiPo).
 - [ ] Decide the default for `settings.toml.example` (step 4 vs step 6).
+
+### Day run 2026-11-25/26 (`deep_sleep`, USB power)
+
+Setup: commit 7f404d4, `LORA_POWER_MODE = "deep_sleep"`,
+`LORA_SLEEP_CLOCK_PPM = "12760"`, `CIRCUITPY_WIFI_*` set, power bank on
+USB-C, nobody attached. Power-cycled 25.11 13:33, one join (DevAddr
+`260B081C`). Report from TTN Storage up to 26.11 13:38:
+
+```bash
+python3 tools/uplink_report.py --app <ttn-app-id> \
+    --after 2026-11-25T12:30:00Z --anchor-fcnt 3 --ppm 12760
+```
+
+- **289 uplinks, fcnt 0–289, one session, no join.** 12 uplinks in every
+  hour.
+- **One uplink lost: fcnt 275 (26.11 ~12:29).** The board sent it: fcnt
+  went on, and the session didn't change, so the uplink succeeded on the E5.
+  No gateway forwarded it, though the nearest one heard fcnt 274 and 276 at
+  −26 and −29 dBm. That points to the radio link or the gateway, not the
+  node.
+- **Gaps from fcnt 3** (the first wake on the grid; fcnt 0–2 are the Wi-Fi
+  window, and the sleep after it was +9 s): n = 284, mean **299.960 s**,
+  median 300.00, standard deviation 0.74, min 297.30, max 302.19.
+
+  ```
+  297-298 s    1
+  298-299 s   28  ##############
+  299-300 s  113  ########################################################
+  300-301 s  126  ###############################################################
+  301-302 s   15  #######
+  302-303 s    1
+  ```
+
+- **Phase against an ideal 300 s grid** (arrival − (fcnt 3 + 300 s ×
+  periods), one reading per hour; lost uplinks still count as periods):
+
+  | Local time | fcnt | Phase | Chip |
+  |---|---|---|---|
+  | 25.11 13:49 | 3 | 0.0 s | 28.9 °C |
+  | 25.11 16:49 | 39 | −0.6 s | 25.9 °C |
+  | 25.11 19:49 | 75 | −3.0 s | 25.9 °C |
+  | 25.11 22:49 | 111 | −3.3 s | 25.9 °C |
+  | 26.11 01:49 | 147 | −6.5 s | 25.9 °C |
+  | 26.11 04:49 | 183 | −6.9 s | 24.9 °C |
+  | 26.11 07:49 | 219 | −9.4 s | 25.9 °C |
+  | 26.11 10:48 | 255 | −11.8 s | 24.9 °C |
+  | 26.11 12:48 | 279 | −13.4 s | 25.9 °C |
+
+  The phase drifts steadily, by −12.4 s over 286 periods (23.8 h), which
+  is 299.957 s per period, −0.5 s per hour, −144 ppm. The ±1 s gap jitter
+  doesn't add up, because each wake aims at a slot, not at "300 s after the
+  last uplink". The jitter itself is the variable time between waking and
+  sending (firmware Wi-Fi association, E5 wake).
+- **No time-of-day or temperature effect visible:** every local hour
+  averaged 299.81–300.14 s, and interval against chip temperature gives
+  r = 0.04 over 23.9–28.9 °C. That is a small range; outdoors, re-measure.
+- **Sleep clock:** 300 × 1.012760 / 299.957 − 1 = **12906 ppm** fast.
+  `"12910"` would centre the grid. Not changed: −12 s per day doesn't matter
+  for TTN, and changing settings.toml costs a power-cycle and a join.
+- **Airtime:** 14.83 s of uplinks in 24 h, all SF7, plus the one join, out
+  of 30 s.
+
+| Version | Mean gap | Drift |
+|---|---|---|
+| Fixed sleep (night 24/25) | 305.65 s | +68 s/h |
+| Grid, no correction (25.11 morning) | 296.22 s | −45 s/h |
+| Grid + 12760 ppm, first hour | 299.85 s | −2 s/h |
+| Grid + 12760 ppm, 24 h | **299.96 s** | **−0.5 s/h** |
 
 ## Open questions this checklist answers
 
@@ -276,5 +347,5 @@ to step 4's configuration. Cost: 3 joins (09:00, 09:06 USB re-plug, 09:17).
 | Does the E5 stay asleep (no random wakes) with the pull-up? | 4 (current, TTN) — no extra draw seen on USB, 2026-11-24; 7 h with no session loss |
 | Deep-sleep current and wake energy | 4, 6 — USB only so far: ~0 mA on a second meter (the 42 mA was the KM003C's own draw), ~20–30 s wake burst |
 | Web Workflow without `CIRCUITPY_WIFI_SSID`? | 6 — **no** (2026-11-25) |
-| Does the RTC survive deep sleep? How accurate is the sleep clock? | 4 — yes; ~12760 ppm fast (RC oscillator), corrected by `LORA_SLEEP_CLOCK_PPM`: 299.85 s mean |
+| Does the RTC survive deep sleep? How accurate is the sleep clock? | 4, 7 — yes; ~12900 ppm fast (RC oscillator), corrected by `LORA_SLEEP_CLOCK_PPM`: 299.96 s mean over 24 h |
 | Does `wifi.radio.enabled = True` + `connect()` restore the Web Workflow? | 5 — **yes** (2026-11-25, with `CIRCUITPY_WIFI_*` set) |
