@@ -34,3 +34,6 @@ build/
 
 # Claude Code local settings (project-local only)
 .claude/
+
+# Power-meter logs (large; the chart and figures come from tools/power_report.py)
+docs/*.sqlite

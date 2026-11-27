@@ -84,6 +84,24 @@ can come from `TTN_APP_ID` / `TTN_DEVICE_ID` in the same file. The key is
 never printed. Storage keeps a limited history, so run the tool within a day
 or so.
 
+## power_report.py
+
+Wake-up phases and charge from a USB power-meter log: the SQLite export
+with a `pd_chart` table (Time s, VBUS V, IBUS A), as the POWER-Z PC
+software writes it. It finds the wake-ups from the current alone, prints
+the median time, current and charge per phase (boot, firmware Wi-Fi,
+`code.py`, the step before sleep, the LoRa TX), the sleep floor and the
+cycle average, and draws two consecutive wake-ups as an SVG.
+
+```bash
+python3 tools/power_report.py docs/pd.sqlite --svg docs/power-cycle.svg
+python3 tools/power_report.py log.sqlite --svg out.svg --wake 5   # start at another wake
+```
+
+The phase thresholds (80 / 40 / 90 mA) fit `deep_sleep` with
+`CIRCUITPY_WIFI_*` set on the XIAO ESP32-S3 Plus at 5 V; another setup
+may need them changed.
+
 ## Common to deploy.py, watch.py and repl.py
 
 All three tools default to `pico.local` (a leftover from the first board,

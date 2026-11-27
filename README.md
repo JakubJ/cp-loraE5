@@ -208,19 +208,48 @@ and is woken by the next command; it keeps its LoRaWAN session. In
 `deep_sleep` the E5 stays powered while the ESP32 sleeps, so a wake skips init
 and join and sends straight away.
 
-**Expected draw** (estimates until measured, see the bring-up checklist):
-deep sleep is ~35 µA for the XIAO plus a few µA for the E5 and the divider;
-each wake (boot, uplink, RX windows) is ~1–1.5 s awake. That averages a few
-hundred µA, against ~30 mA measured on the Pico 2 W with Wi-Fi off and ~60 mA
-with Wi-Fi on.
+**Measured draw in `deep_sleep`** (2026-11-27, 2.8 h, 33 wake-ups, USB-C power
+meter at 100 samples/s between a 5 V power bank and the XIAO, no battery,
+`CIRCUITPY_WIFI_*` set):
+
+![Board current over two deep-sleep cycles](docs/power-cycle.svg)
+
+| Phase | Time | Mean current | Charge | Share of the wake |
+|---|---|---|---|---|
+| Boot | 1.9 s | 36 mA | 68 mA·s | 5 % |
+| Wi-Fi join by the firmware (`CIRCUITPY_WIFI_SSID`) | 4.4 s | 85 mA | 369 mA·s | 25 % |
+| `code.py`, Wi-Fi off: read sensor, LoRa uplink, RX windows, … | 12.3 s | 58 mA | 712 mA·s | 49 % |
+| ↳ the LoRa transmission itself | 0.05 s | +57 mA | 3 mA·s | **0.2 %** |
+| Step before deep sleep | 3.7 s | 88 mA | 330 mA·s | 22 % |
+| **Whole wake** | **22 s** | **67 mA** | **1468 mA·s = 0.41 mAh** | |
+| Deep sleep | 278 s | < 1 mA | | |
+
+The cycle averages **4.9 mA** at the USB input (medians over 26 cycles;
+`python3 tools/power_report.py <log.sqlite> --svg docs/power-cycle.svg`).
+That is 6× better than the Pico 2 W with Wi-Fi off (~30 mA), but far from
+the few hundred µA the datasheets suggest. In these numbers:
+
+- **The radio is not the problem.** The uplink is 50 ms of the 22 s wake.
+  Being awake is what costs.
+- **The firmware's Wi-Fi join is a quarter of the wake.** It's the price of
+  `CIRCUITPY_WIFI_*`, which buys a working Web Workflow (see below).
+- **About 10 s of the wake are not explained yet:** `code.py` keeps the
+  board at 58 mA for ~6 s after the uplink's RX windows close, and a
+  ~90 mA step follows before the deep sleep starts. These are the next
+  thing to shorten.
+- **The deep-sleep floor is below this meter's 1 mA resolution.** A µA
+  figure needs a different instrument, and the battery measurement is still
+  open (see the bring-up checklist). At 4.9 mA a 1000 mAh cell would last
+  about 8 days, assuming the board draws about the same current from the
+  LiPo as from USB.
 
 **Wi-Fi on every wake — choose how the board gets its Wi-Fi credentials:**
 
 - `CIRCUITPY_WIFI_SSID` / `CIRCUITPY_WIFI_PASSWORD`: the firmware connects at
   *every* boot, including every deep-sleep wake, before `code.py` switches it
   off again. Simple and the Web Workflow is guaranteed, but it costs an
-  association every 5 minutes (seen as a ~20–30 s burst at ~100 mA on USB
-  power, 2026-11-24).
+  association every 5 minutes: 4.4 s at ~85 mA, a quarter of each wake
+  (measured 2026-11-27, above).
 - `LORA_WIFI_SSID` / `LORA_WIFI_PASSWORD` instead: the firmware stays off
   the air, and `code.py` connects only for the power-on window and for
   maintenance. **But the Web Workflow does not start** on such a connection
@@ -306,12 +335,14 @@ tools/
   watch.py           # tail the REPL over WebSocket, auto-reconnecting
   repl.py            # one-shot REPL commands / Ctrl-D reload
   uplink_report.py   # uplink timing from TTN Storage (drift, sleep-clock ppm)
+  power_report.py    # wake-up phases and charge from a USB power-meter log, SVG chart
 scripts/
   bootstrap.sh       # re-fetch CircuitPython bundle zip into lib/
   open_serial.sh     # open the /cp/serial/ REPL in a browser
 docs/
   pinout.md          # wiring, schematic, power, LoRa-E5 UART defaults
   bringup-esp32s3.md # hardware bring-up checklist for the XIAO ESP32-S3
+  power-cycle.svg    # measured current over two deep-sleep cycles
 lib/                 # CircuitPython libraries — currently empty
 ```
 

@@ -139,6 +139,11 @@ captured — `watch.py` attached after it.
 - [ ] Current on the battery lead: deep-sleep floor, and the wake pulse length.
       On USB only so far (see below): floor ~0 mA on a second meter (the
       42 mA was the first meter's own draw), wake pulse ~20–30 s at ~100 mA.
+      2026-11-27, 2.8 h at 100 samples/s (`docs/pd.sqlite`, 45 MB):
+      wake 22.0 s, 1468 mA·s (boot 1.9 s, firmware Wi-Fi 4.4 s at 85 mA,
+      `code.py` 12.3 s at 58 mA with the 50 ms LoRa TX, 3.7 s at 88 mA
+      before sleep), sleep below the meter's 1 mA resolution, 4.9 mA
+      average — chart and table in README, Power consumption.
       The battery measurement is what counts.
 
 ### Current measurements 2026-11-24 (USB power, no battery)
@@ -161,7 +166,7 @@ with no load.
 | Awake, Wi-Fi on (always_on / window) | 80–125 mA, spikes to 150 mA | 110–159 mA (retrying E5 init) |
 | Awake, Wi-Fi off | — | 73 mA |
 | Deep sleep (`code.py`-initiated) | **42 mA** | **42 mA** |
-| Wake burst (firmware Wi-Fi association + uplink) | ~100 mA for 20–30 s | — |
+| Wake burst (firmware Wi-Fi association + uplink) | ~100 mA for 20–30 s; measured 2026-11-27: 22 s, 67 mA mean | — |
 
 Conclusions:
 
@@ -345,7 +350,7 @@ python3 tools/uplink_report.py --app <ttn-app-id> \
 | Does `GPIO10` (`ADC_BAT`) sense the battery on the Plus? | 2 |
 | Exact downlink line format on E5 firmware 4.0.11 | 3 — `parse_downlink()` accepts it (step 5, 2026-11-25); raw line not captured |
 | Does the E5 stay asleep (no random wakes) with the pull-up? | 4 (current, TTN) — no extra draw seen on USB, 2026-11-24; 7 h with no session loss |
-| Deep-sleep current and wake energy | 4, 6 — USB only so far: ~0 mA on a second meter (the 42 mA was the KM003C's own draw), ~20–30 s wake burst |
+| Deep-sleep current and wake energy | 4, 6 — USB only so far: ~0 mA on a second meter (the 42 mA was the KM003C's own draw); wake 22 s / 0.41 mAh, 4.9 mA average (2026-11-27) |
 | Web Workflow without `CIRCUITPY_WIFI_SSID`? | 6 — **no** (2026-11-25) |
 | Does the RTC survive deep sleep? How accurate is the sleep clock? | 4, 7 — yes; ~12900 ppm fast (RC oscillator), corrected by `LORA_SLEEP_CLOCK_PPM`: 299.96 s mean over 24 h |
 | Does `wifi.radio.enabled = True` + `connect()` restore the Web Workflow? | 5 — **yes** (2026-11-25, with `CIRCUITPY_WIFI_*` set) |

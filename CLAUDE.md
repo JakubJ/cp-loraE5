@@ -239,8 +239,11 @@ uplink costs < 0.01 mAh. Levers:
   The ESP32-S3 build has `alarm`. **Verified on hardware 2026-11-24:** wakes
   keep the same DevAddr with continuous FCnt and no join (on USB power).
   With `CIRCUITPY_WIFI_SSID` set, the firmware associates on every wake
-  before `code.py` switches Wi-Fi off — seen as a ~20–30 s ~100 mA burst
-  per wake. **Schedule:** a fixed sleep drifted +5.7 s per cycle (the boot
+  before `code.py` switches Wi-Fi off. Measured 2026-11-27 (USB meter,
+  `tools/power_report.py`, README Power consumption): a wake is 22 s at
+  67 mA mean (0.41 mAh) — boot 1.9 s, firmware Wi-Fi 4.4 s, `code.py`
+  12.3 s at 58 mA (the LoRa TX is 50 ms of it), a ~90 mA step of 3.7 s
+  before sleep — 4.9 mA average; ~10 s after the uplink are unexplained. **Schedule:** a fixed sleep drifted +5.7 s per cycle (the boot
   before `code.py` isn't measurable from `code.py`), so `src/schedule.py`
   keeps an absolute grid of RTC slots in `alarm.sleep_memory` (the RTC
   survives deep sleep, verified 2026-11-25). The RTC and the wake alarm run
