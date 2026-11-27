@@ -11,13 +11,14 @@ for the README.
 
 Phases are found from the current alone (no timestamps from the board):
 
-    boot     first sample >= 3 mA until the current first passes 80 mA
-    wifi     the firmware's Wi-Fi association (CIRCUITPY_WIFI_SSID set),
-             until the current drops below 40 mA (code.py switches Wi-Fi off)
-    code     code.py with Wi-Fi off, ~58 mA; holds the LoRa TX (samples
-             > 100 mA, ~50 ms)
-    tail     the ~90 mA step before deep sleep, until the current stays
-             below 3 mA
+    boot          first sample >= 3 mA until the Wi-Fi join or code.py
+    Wi-Fi join    only with CIRCUITPY_WIFI_SSID: the firmware's association,
+                  a >80 mA plateau, until code.py switches Wi-Fi off
+                  (current below 40 mA)
+    code.py       the ~58 mA plateau; holds the LoRa TX (samples > 100 mA,
+                  ~50 ms)
+    before sleep  from the end of the plateau until the current stays below
+                  3 mA (~52 mA; with CIRCUITPY_WIFI_SSID also a ~90 mA step)
 
 Stdlib only, like the other tools.
 """
@@ -56,30 +57,49 @@ def wakes(T, I):
     return out
 
 
+def _mean(I, k, n=20):
+    return statistics.mean(I[k:k + n])
+
+
 def phases(T, I, s):
-    """Phase boundaries (sample indices) of the wake starting at s, or None."""
+    """Phases of the wake starting at sample s, or None for an odd wake.
+
+    Returns dict(s, end, tx, wifi, parts=[(name, i0, i1), ...]).
+    """
     try:
-        k = s
-        while I[k] < 80:
+        # Firmware Wi-Fi join: a >80 mA plateau within ~4 s of the wake.
+        k, wifi = s, None
+        while T[k] - T[s] < 4:
+            if _mean(I, k) > 80:
+                wifi = k
+                break
             k += 1
-        wifi = k
-        k = wifi + int(3 / 0.01)
-        while I[k] > 40:
-            k += 1
+        if wifi is not None:
+            k = wifi + int(3 / 0.01)
+            while I[k] > 40:          # code.py switches Wi-Fi off
+                k += 1
+        else:
+            k = s
+            while not 50 < _mean(I, k) < 65:     # code.py at ~58 mA
+                k += 1
         code = k
-        k = code + int(5 / 0.01)
-        while not (I[k] > 90 and statistics.mean(I[k:k + 20]) > 90):
+        k = code + int(3 / 0.01)
+        while _mean(I, k) >= 55:      # the ~58 mA plateau ends
             k += 1
         tail = k
         while not all(x < WAKE_MA for x in I[k:k + 100]):
             k += 1
         end = k
-    except IndexError:
+    except (IndexError, statistics.StatisticsError):
         return None
     if T[end] - T[s] > 40:          # not a normal wake (window, glitch)
         return None
-    tx = [j for j in range(code + 100, tail - 100) if I[j] > 100]
-    return dict(s=s, wifi=wifi, code=code, tail=tail, end=end, tx=tx)
+    parts = [("boot", s, wifi if wifi is not None else code)]
+    if wifi is not None:
+        parts.append(("Wi-Fi join (firmware)", wifi, code))
+    parts += [("code.py", code, tail), ("before sleep", tail, end)]
+    tx = [j for j in range(code + 100, tail) if I[j] > 100]
+    return dict(s=s, end=end, tx=tx, wifi=wifi is not None, parts=parts)
 
 
 def report(T, V, I):
@@ -87,37 +107,49 @@ def report(T, V, I):
     ws = [p for p in (phases(T, I, s) for s in starts) if p]
     print("log: %d samples, %.0f s, VBUS %.2f V mean; %d wake-ups, %d normal"
           % (len(T), T[-1] - T[0], statistics.mean(V), len(starts), len(ws)))
+    if starts and T[starts[0]] - T[0] > 0 and I[0] >= WAKE_MA:
+        k = 0
+        while not all(x < WAKE_MA for x in I[k:k + 100]):
+            k += 1
+        print("log starts awake (power-on service window?): %.0f s, %.0f mA*s, %.1f mA mean"
+              % (T[k] - T[0], charge(T, I, 0, k), charge(T, I, 0, k) / (T[k] - T[0])))
     rows = []
     for a, b in zip(ws, ws[1:]):
         if b["s"] != starts[starts.index(a["s"]) + 1]:
             continue                 # an odd wake in between
-        rows.append(dict(
-            boot=(T[a["wifi"]] - T[a["s"]], charge(T, I, a["s"], a["wifi"])),
-            wifi=(T[a["code"]] - T[a["wifi"]], charge(T, I, a["wifi"], a["code"])),
-            code=(T[a["tail"]] - T[a["code"]], charge(T, I, a["code"], a["tail"])),
-            tail=(T[a["end"]] - T[a["tail"]], charge(T, I, a["tail"], a["end"])),
-            sleep=(T[b["s"]] - T[a["end"]], charge(T, I, a["end"], b["s"])),
-            tx=(len(a["tx"]) * 0.01, sum(I[j] - 58 for j in a["tx"]) * 0.01),
-            tx_at=T[a["tx"][0]] - T[a["s"]] if a["tx"] else None,
-            period=T[b["s"]] - T[a["s"]]))
+        r = dict((name, (T[i1] - T[i0], charge(T, I, i0, i1))) for name, i0, i1 in a["parts"])
+        r["sleep"] = (T[b["s"]] - T[a["end"]], charge(T, I, a["end"], b["s"]))
+        r["tx"] = (len(a["tx"]) * 0.01, sum(I[j] - 58 for j in a["tx"]) * 0.01)
+        r["tx_at"] = T[a["tx"][0]] - T[a["s"]] if a["tx"] else 0
+        r["period"] = T[b["s"]] - T[a["s"]]
+        r["names"] = [n for n, _, _ in a["parts"]]
+        rows.append(r)
+    if not rows:
+        sys.exit("no two consecutive normal wakes")
+    names = rows[0]["names"]
+    rows = [r for r in rows if r["names"] == names]
     med = lambda f: statistics.median(f(r) for r in rows)
-    wake_q = med(lambda r: sum(r[p][1] for p in ("boot", "wifi", "code", "tail")))
-    wake_t = med(lambda r: sum(r[p][0] for p in ("boot", "wifi", "code", "tail")))
-    print("medians over %d full cycles (period %.2f s):" % (len(rows), med(lambda r: r["period"])))
-    print("  phase    time s   mean mA   charge mA*s   share of wake")
-    for p in ("boot", "wifi", "code", "tail"):
+    wake_q = med(lambda r: sum(r[p][1] for p in names))
+    wake_t = med(lambda r: sum(r[p][0] for p in names))
+    print("medians over %d full cycles; period %.2f s (min %.2f, max %.2f):" % (
+        len(rows), med(lambda r: r["period"]), min(r["period"] for r in rows),
+        max(r["period"] for r in rows)))
+    print("  phase                    time s   mean mA   charge mA*s   share of wake")
+    for p in names:
         t, q = med(lambda r: r[p][0]), med(lambda r: r[p][1])
-        print("  %-6s %8.2f %9.1f %12.0f %13.0f %%" % (p, t, q / t, q, 100 * q / wake_q))
+        print("  %-22s %8.2f %9.1f %12.0f %13.0f %%" % (p, t, q / t, q, 100 * q / wake_q))
     t, q = med(lambda r: r["tx"][0]), med(lambda r: r["tx"][1])
     print("  LoRa TX  %.2f s at +%.0f mA over code.py, %.1f mA*s (%.1f %% of the wake), "
           "%.2f s after the wake starts" % (t, q / t if t else 0, q, 100 * q / wake_q,
-                                             med(lambda r: r["tx_at"] or 0)))
-    print("  wake   %8.2f %9.1f %12.0f   = %.2f mAh" % (wake_t, wake_q / wake_t, wake_q,
-                                                         wake_q / 3600))
+                                             med(lambda r: r["tx_at"])))
+    print("  %-22s %8.2f %9.1f %12.0f   = %.3f mAh (spread %.0f..%.0f mA*s)" % (
+        "whole wake", wake_t, wake_q / wake_t, wake_q, wake_q / 3600,
+        min(sum(r[p][1] for p in names) for r in rows),
+        max(sum(r[p][1] for p in names) for r in rows)))
     t, q = med(lambda r: r["sleep"][0]), med(lambda r: r["sleep"][1])
-    print("  sleep  %8.2f %9.3f %12.1f   (below the meter's 1 mA resolution)" % (t, q / t, q))
-    cyc = med(lambda r: sum(r[p][1] for p in ("boot", "wifi", "code", "tail", "sleep"))
-              / r["period"])
+    print("  %-22s %8.2f %9.3f %12.1f   (below the meter's 1 mA resolution)" % (
+        "deep sleep", t, q / t, q))
+    cyc = med(lambda r: (sum(r[p][1] for p in names) + r["sleep"][1]) / r["period"])
     print("  cycle average %.2f mA at the USB input" % cyc)
     return ws, starts
 
@@ -139,8 +171,9 @@ def svg_chart(T, I, p, nxt, path):
     add('<text x="%d" y="34" font-size="18" font-weight="600" fill="%s">Board current over '
         'two deep-sleep cycles</text>' % (L, INK))
     add('<text x="%d" y="56" font-size="13" fill="%s">XIAO ESP32-S3 Plus + Wio-E5, '
-        'deep_sleep, 300 s period, current drawn at the 5 V USB input (100 samples/s)</text>'
-        % (L, INK2))
+        'deep_sleep, %s · current at the 5 V USB input, 100 samples/s</text>'
+        % (L, INK2, "CIRCUITPY_WIFI_* (Wi-Fi join at every wake)" if p["wifi"]
+           else "LORA_WIFI_* (no Wi-Fi at wake)"))
 
     def panel(y0, h, t0, t1, ymax, xticks, xfmt, data, title):
         x = lambda t: L + (t - t0) / (t1 - t0) * (W - L - R)
@@ -182,9 +215,11 @@ def svg_chart(T, I, p, nxt, path):
                  "Two wake-ups, 300 s apart (0.2 s averages)")
     period = T[n] - base
     sleep_mid = (T[p["end"]] - base + period) / 2
+    wake_s = T[p["end"]] - base
     add('<text x="%.1f" y="%.1f" font-size="13" fill="%s" text-anchor="middle">deep sleep '
-        '≈ 278 s, below 1 mA</text>' % (x(sleep_mid), y(0) - 14, INK2))
-    for t, label in ((0, "wake ≈ 22 s"), (period, "wake ≈ 22 s")):
+        '≈ %.0f s, below 1 mA</text>' % (x(sleep_mid), y(0) - 14, INK2, period - wake_s))
+    label = "wake ≈ %.0f s" % wake_s
+    for t in (0, period):
         add('<text x="%.1f" y="%.1f" font-size="13" fill="%s">%s</text>'
             % (x(t) + 14, y(125), INK, label))
 
@@ -194,9 +229,7 @@ def svg_chart(T, I, p, nxt, path):
     y0, h = 380, 200
     x, y = panel(y0, h, a, b, 300, range(0, 25, 2), lambda t: "%d s" % t, data,
                  "One wake-up in detail (every sample)")
-    bounds = [("boot", s, p["wifi"]), ("Wi-Fi join (firmware)", p["wifi"], p["code"]),
-              ("code.py, Wi-Fi off", p["code"], p["tail"]), ("before sleep", p["tail"], p["end"])]
-    for idx, (name, i0, i1) in enumerate(bounds):
+    for idx, (name, i0, i1) in enumerate(p["parts"]):
         t0, t1 = T[i0] - base, T[i1] - base
         mean = statistics.mean(I[i0:i1])
         if idx % 2 == 0:
