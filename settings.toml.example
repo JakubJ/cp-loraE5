@@ -57,7 +57,7 @@ LORA_POWER_MODE = "always_on"
 # A plain LORA_SLEEP_CLOCK_PPM is the fallback for whichever key is missing.
 # The boot banner names the key in use. Measure each in its own setup.
 # LORA_SLEEP_CLOCK_PPM_DEV = "12910"
-# LORA_SLEEP_CLOCK_PPM_PROD = "8360"
+# LORA_SLEEP_CLOCK_PPM_PROD = "7560"
 
 # --- Board overrides (optional; defaults per board in src/board_hw.py) ---
 # Pins are microcontroller.pin names. XIAO ESP32-S3: UART GPIO1/GPIO2,
@@ -65,4 +65,5 @@ LORA_POWER_MODE = "always_on"
 # LORA_UART_TX = "GPIO1"
 # LORA_UART_RX = "GPIO2"
 # LORA_BATTERY_PIN = "GPIO4"      # "" = no battery channel
-# LORA_BATTERY_DIVIDER = "2.0"    # V_battery / V_pin
+# LORA_BATTERY_DIVIDER = "2.0"    # V_battery / V_pin; calibrate: voltmeter V
+#                                 # / the pin voltage (2.032 on the first board)

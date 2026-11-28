@@ -20,7 +20,8 @@ window so the Web Workflow comes up, and switches back afterwards
 > 299.96 s mean — see [Uplink timing](#uplink-timing-in-deep-sleep)),
 > the maintenance downlink and the Web Workflow on demand work on the board
 > (USB power bank); a deep-sleep cycle averages 1.3 mA. Battery sense
-> and battery current are still to be verified — see [`docs/bringup-esp32s3.md`](docs/bringup-esp32s3.md). Everything marked
+> works since 2026-11-28 (D3 divider, calibrated, `analog_in_2` on TTN);
+> the current drawn from the LiPo is still to be measured — see [`docs/bringup-esp32s3.md`](docs/bringup-esp32s3.md). Everything marked
 > *verified* below was verified on the Pico 2 W with the same LoRa-E5, TTN
 > application and gateway. The Pico 2 W is still supported
 > ([Legacy](#legacy-raspberry-pi-pico-2-w)).

@@ -72,8 +72,12 @@ On USB power is fine here.
       Input `0x02` (commit 9755c51). Temperature-only uplinks decode
       (`{"temperature_1": 43.9}`); `analog_in_2` with `0x02` is **not yet
       seen on TTN** — needs the battery.
-- [ ] `analog_in_2` matches a multimeter on the battery within ~0.05 V. If not,
-      adjust `LORA_BATTERY_DIVIDER`; if `n/a`, check the divider.
+- [x] `analog_in_2` matches a multimeter on the battery within ~0.05 V
+      (2026-11-28, 1S LiPo, during a maintenance window): GPIO4 read
+      1.828 V, i.e. 3.656 V with the nominal 2.0 against 3.715 V on the
+      voltmeter, so `LORA_BATTERY_DIVIDER = "2.032"`; the next uplink
+      decoded to `{"analog_in_2": 3.71, ...}`. `GPIO10` (`ADC_BAT`) floats
+      — no on-board divider on the Plus.
 - [x] `microcontroller.cpu.temperature` is not `None`. It reads the die:
       ~44–46 °C with Wi-Fi on, ~31–33 °C between deep sleeps.
 - [ ] Optional: `repl.py --send 'import microcontroller; print(microcontroller.pin.GPIO10)'`
@@ -356,7 +360,7 @@ python3 tools/uplink_report.py --app <ttn-app-id> \
 
 | Question | Step |
 |---|---|
-| Does `GPIO10` (`ADC_BAT`) sense the battery on the Plus? | 2 |
+| Does `GPIO10` (`ADC_BAT`) sense the battery on the Plus? | 2 — **no**, it floats (2026-11-28); the D3 divider works, calibrated to 2.032 |
 | Exact downlink line format on E5 firmware 4.0.11 | 3 — `parse_downlink()` accepts it (step 5, 2026-11-25); raw line not captured |
 | Does the E5 stay asleep (no random wakes) with the pull-up? | 4 (current, TTN) — no extra draw seen on USB, 2026-11-24; 7 h with no session loss |
 | Deep-sleep current and wake energy | 4, 6 — USB only so far: ~0 mA on a second meter (the 42 mA was the KM003C's own draw); wake 22 s / 0.41 mAh, 4.9 mA average with `CIRCUITPY_WIFI_*` (2026-11-27); 7.4 s / 0.11 mAh, 1.3 mA with `LORA_WIFI_*`, UART fix, RX1 delay 2 s (2026-11-28) |

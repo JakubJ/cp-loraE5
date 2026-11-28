@@ -19,8 +19,9 @@ TTN device. On the ESP32-S3 (2026-11-24/25, USB power, no battery yet):
 init, join, uplinks, the deep-sleep wake path (24 h, same session,
 no rejoin), the maintenance downlink, production Wi-Fi keys
 (`LORA_WIFI_*`) and the Web Workflow on demand (2026-11-27/28) are
-verified; battery sense and battery current are **not yet run on the
-board** — `docs/bringup-esp32s3.md` has the status and measurements. The
+verified, and battery sense on D3 since 2026-11-28 (LiPo fitted, divider
+calibrated to 2.032; `GPIO10` floats); battery current is **not yet
+measured** — `docs/bringup-esp32s3.md` has the status and measurements. The
 Pico is still supported through `src/board_hw.py`.
 
 **There is no build, no linter, and no test suite.** The only way to verify a

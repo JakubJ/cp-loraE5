@@ -59,12 +59,13 @@ Parts: R1 100 kΩ, R2 and R3 1 MΩ, C1 100 µF (≥ 6.3 V), C2 and C3 100 nF.
   idle level (high); the 3V3 rail stays on in deep sleep.
 - **Battery divider on D3, not the Plus's `ADC_BAT` (GPIO10).** The Plus wiki
   lists `ADC_BAT` on GPIO10, but the same wiki also says there is no battery
-  GPIO, and a Seeed forum thread found no on-board divider. Until that is
-  checked on the board, an external divider on a known-free pin is the safe
-  choice. 2 × 1 MΩ draws ~2 µA from the cell; C3 gives the ADC a low-impedance
-  source for the sample. If `GPIO10` turns out to be wired to the battery,
-  set `LORA_BATTERY_PIN = "GPIO10"` (and the ratio in `LORA_BATTERY_DIVIDER`)
-  and leave R2/R3 out.
+  GPIO, and a Seeed forum thread found no on-board divider. **Checked
+  2026-11-28: GPIO10 floats** (raw ADC 198…59875 over 64 reads with a LiPo
+  connected), so there is no on-board divider and D3 it is. 2 × 1 MΩ draws
+  ~2 µA from the cell; C3 gives the ADC a low-impedance source for the
+  sample. Calibrate the ratio once against a voltmeter: on this board
+  3.715 V read as 1.828 V at GPIO4, so `LORA_BATTERY_DIVIDER = "2.032"`
+  instead of the nominal 2.0 (which read 1.6 % low).
 
 ## Powering the E5 from 3.3 V
 
