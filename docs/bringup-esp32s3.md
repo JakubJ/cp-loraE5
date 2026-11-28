@@ -9,8 +9,8 @@ README/CLAUDE.md. All times below are Europe/Prague (CET, UTC+1).
 
 ## Status 2026-11-28
 
-Board: XIAO ESP32-S3 Plus, MAC `28:84:85:8A:C0:2C` (give it a DHCP
-reservation: the address changed between windows), hostname `cpy-esp32_s3_sense-2884858ac02c`. All current
+Board: XIAO ESP32-S3 Plus (give it a DHCP reservation: the address
+changed between windows; hostname `cpy-esp32_s3_sense-<MAC hex>`). All current
 readings were taken with USB-C meters between a USB-C power bank and the
 XIAO's USB-C, **no battery fitted** — see [Current
 measurements](#current-measurements-2026-11-24-usb-power-no-battery).
@@ -260,7 +260,7 @@ to step 4's configuration. Cost: 3 joins (09:00, 09:06 USB re-plug, 09:17).
       over the Web Workflow during a maintenance window, power-cycled at
       08:59.
 - [x] Web Workflow during the power-on window: **no**. `code.py` connected
-      (ping answered at 172.28.3.14) but port 80 refused connections.
+      (the board answered ping) but port 80 refused connections.
       Over the USB serial REPL: after Ctrl-C, "Code done running" dropped
       the connection `code.py` had made (`ipv4_address None`); a manual
       `wifi.radio.connect()` from the REPL got the address back, port 80

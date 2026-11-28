@@ -64,7 +64,7 @@ Never mix them up:
 ```bash
 python3 tools/deploy.py                      # push code.py, boot.py, src/*.py
 python3 tools/deploy.py --files code.py      # push one file
-PICO_HOST=172.26.25.121 python3 tools/deploy.py   # or --host
+PICO_HOST=192.0.2.10 python3 tools/deploy.py   # or --host
 
 python3 tools/watch.py --seconds 60          # tail the REPL (auto-reconnect)
 python3 tools/repl.py --reload               # Ctrl-D: restart code.py
@@ -77,8 +77,8 @@ python3 tools/uplink_report.py --app <ttn-app-id> --hours 24 --anchor-fcnt 3 --p
 
 All host tools default to host `pico.local` (a leftover from the Pico),
 overridable with `--host` or `$PICO_HOST`. In practice `pico.local` does not
-resolve: the board advertises itself as `cpy-<last 6 MAC hex>` (the Pico was
-`cpy-b0ee9a` at 172.28.3.78) and mDNS often doesn't
+resolve: the Pico advertised itself as `cpy-<last 6 MAC hex>`, the XIAO
+ESP32-S3 as `cpy-esp32_s3_sense-<12 MAC hex>`, and mDNS often doesn't
 cross the network anyway, so pass the IP. `GET /cp/version.json` needs no auth
 and confirms which board is at an address. The tools read
 `CIRCUITPY_WEB_API_PASSWORD` from the **local** `settings.toml`, else prompt;

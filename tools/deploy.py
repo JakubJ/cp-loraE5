@@ -16,7 +16,7 @@ crashes to the >>> prompt, where later uploads no longer reload it.
 
 Examples:
     python3 tools/deploy.py                            # default set, default host
-    python3 tools/deploy.py --host 172.26.25.121       # explicit IP
+    python3 tools/deploy.py --host 192.0.2.10          # explicit IP
     PICO_HOST=my-pico.local python3 tools/deploy.py    # via env
     python3 tools/deploy.py --files code.py            # upload one file
 """
