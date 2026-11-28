@@ -444,6 +444,7 @@ code.py              # entrypoint — Wi-Fi, LoRa init, join, uplink loop, power
 boot.py              # storage.disable_usb_drive(); Web Workflow on demand (src/web_switch.py)
 settings.toml        # gitignored — Wi-Fi creds, LoRaWAN AppKey, power mode
 settings.toml.example
+LICENSE              # MIT
 CLAUDE.md            # architecture notes for Claude Code
 src/
   board_hw.py        # per-board pins: E5 UART, battery sense, deep-sleep support
@@ -535,3 +536,8 @@ on), measured on 2026-11-23. Wiring: [`docs/pinout.md`](docs/pinout.md#legacy-ra
 - LoRa-E5 AT command spec: <https://files.seeedstudio.com/products/SenseCAP/LoRa-E5%20mini%20module/LoRa-E5%20AT%20Command%20Specification_V1.1%20.pdf>
 - TTN v3 OTAA: <https://www.thethingsnetwork.org/docs/devices/adding/>
 - Cayenne LPP: <https://developers.mydevices.com/cayenne/docs/lora/>
+
+## License
+
+MIT, see [LICENSE](LICENSE). CircuitPython and the Adafruit libraries that
+`scripts/bootstrap.sh` fetches are MIT-licensed by their authors.
