@@ -10,12 +10,16 @@ Development and maintenance are **Wi-Fi only**: push code with the Adafruit
 Web Workflow and watch the REPL over its WebSocket. To save power, Wi-Fi is
 only on for a 10-minute window after power-on, or when a **TTN downlink opens
 a maintenance window** — see [Power](#power-consumption) and
-[Maintenance window](#maintenance-window-via-downlink).
+[Maintenance window](#maintenance-window-via-downlink). With the production
+Wi-Fi keys (`LORA_WIFI_*`) the board switches its own settings for the
+window so the Web Workflow comes up, and switches back afterwards
+([Web Workflow on demand](#web-workflow-on-demand-lora_wifi_)).
 
-> **Status (2026-11-26): running on the ESP32-S3, bring-up in progress.**
+> **Status (2026-11-28): running on the ESP32-S3, bring-up in progress.**
 > Init, join, uplinks, the deep-sleep wake path (24 h, one session, no join,
-> 299.96 s mean — see [Uplink timing](#uplink-timing-in-deep-sleep))
-> and the maintenance downlink work on the board (USB power); battery sense
+> 299.96 s mean — see [Uplink timing](#uplink-timing-in-deep-sleep)),
+> the maintenance downlink and the Web Workflow on demand work on the board
+> (USB power bank); a deep-sleep cycle averages 1.3 mA. Battery sense
 > and battery current are still to be verified — see [`docs/bringup-esp32s3.md`](docs/bringup-esp32s3.md). Everything marked
 > *verified* below was verified on the Pico 2 W with the same LoRa-E5, TTN
 > application and gateway. The Pico 2 W is still supported
@@ -132,7 +136,13 @@ which board answers. The tools read `CIRCUITPY_WEB_API_PASSWORD` from your
 reload is a new join (see the budget below).
 
 In `wifi_window` / `deep_sleep` the board is only reachable while Wi-Fi is on:
-for 10 minutes after power-on, or during a maintenance window.
+for 10 minutes after power-on, or during a maintenance window. With
+`LORA_WIFI_*` only the maintenance window has a Web Workflow (the power-on
+window gives Wi-Fi from `code.py`, which the firmware doesn't serve).
+
+Give the board a DHCP reservation: it got three different addresses in
+three days (the MAC is in `boot_out.txt`, the hostname is
+`cpy-<board>-<MAC>`), and mDNS rarely crosses subnets.
 
 ## Maintenance window via downlink
 
@@ -162,6 +172,64 @@ firmware 4.0.11 sends; an unparseable line is ignored, it never breaks the
 uplink. Sending downlinks needs an API key with
 "write downlink application traffic", or the Console — the read-only key does
 not allow it.
+
+A window shorter than the uplink period still lasts until the first uplink
+in it: `01` (1 min) kept the board up for 315 s (2026-11-28).
+
+### Web Workflow on demand (`LORA_WIFI_*`)
+
+The firmware starts the Web Workflow only when `settings.toml` has
+`CIRCUITPY_WIFI_SSID`, and with that key it also joins Wi-Fi at every
+deep-sleep wake, which doubles the charge per wake (see
+[Power](#power-consumption)). So production boards use `LORA_WIFI_*`, and
+the board rewrites its own `settings.toml` for a maintenance window
+(`src/websettings.py`, `src/web_switch.py`):
+
+1. `code.py` gets the downlink, leaves a request in `alarm.sleep_memory`
+   and deep-sleeps for 1 s.
+2. `boot.py` runs at the wake, before the firmware's final Web Workflow
+   start. It renames `LORA_WIFI_SSID` / `LORA_WIFI_PASSWORD` to
+   `CIRCUITPY_WIFI_*` in place and adds the marker `LORA_WEB_ON = "1"`. It
+   writes a new file, reads it back, then swaps it in with two renames; a
+   reset halfway is repaired at the next boot.
+3. The firmware joins Wi-Fi and starts the Web Workflow; `code.py` keeps
+   the window and the uplink schedule. Uploads during the window reload
+   `code.py`, which resumes the window without a join.
+4. When the window is over, `code.py` asks for the switch back and
+   deep-sleeps. At the wake `boot.py` renames the keys back and removes
+   the marker. It also does that whenever it finds the marker with no
+   switch-on pending, e.g. after a power-cycle during a window. Keys that
+   were changed during the window keep their new values.
+
+Every switch is logged to `/web_switch.log` on the board (the RTC time in
+seconds, then what happened), readable over the Web Workflow during the
+next window:
+
+```
+946728244 disable (requested): switched back to LORA_WIFI_*
+946728547 enable 1 min: switched to CIRCUITPY_WIFI_*
+```
+
+The board also needs `CIRCUITPY_WEB_API_PASSWORD`. A board whose owner set
+`CIRCUITPY_WIFI_*` by hand (no marker) is never touched, and the window is
+then a plain one.
+
+**Verified on the board (2026-11-27/28, power bank, three windows):**
+
+- The Web Workflow answered 13 s after the uplink that carried the
+  downlink. PUT and DELETE worked (201/204, no 409), and the reloads
+  resumed the window in the same session.
+- The board switched back at the first wake after each window, and the
+  uplinks stayed on schedule.
+- The wake that switches back still joins Wi-Fi once (13.8 s, ~920 mA·s
+  instead of 384 mA·s): the firmware also starts the Web Workflow *before*
+  `boot.py`, still with the old keys (CircuitPython `main.c`, `start_mp()`
+  in `run_boot_py()`). From the next wake on there is no Wi-Fi.
+- The wake after that is ~45 mA·s longer than usual, most likely the
+  firmware rewriting `boot_out.txt`.
+
+A 1-minute window costs about 13 000 mA·s (3.6 mAh) including the switch
+back, about as much as 34 normal wakes. The window itself draws ~39 mA.
 
 ## LoRaWAN duty-cycle budget
 
@@ -193,6 +261,27 @@ queried with a bare `AT+DR`, and a mismatch prints a `WARNING`.
 > `+DR: EU868 DR5  SF7  BW125K`, boot logs `data rate confirmed`, and TTN
 > shows uplinks at SF7BW125.
 
+### RX1 delay
+
+After each uplink the E5 listens for a downlink twice: RX1 opens *RX1 delay*
+after the transmission (same channel, DR5), RX2 one second later
+(869.525 MHz, DR3/SF9 on TTN). The network sends a downlink in one of the
+two, not in both: RX2 is for when RX1 is too early or the gateway can't
+send then, not a retry. The board stays awake at 58 mA until both windows
+have passed, so the delay shows directly in the charge per wake.
+
+The network sets it, not the device: the join-accept carries it, and a
+change later goes to the device as a MAC command. `AT+DELAY` on the E5
+shows its configured default (`RX1,1000`), not the session's value. The
+Things Stack defaults to 5 s to allow for slow gateway backhaul. Ours
+answers in ~40 ms (gateway connection stats), so the device is set to
+**2 s**: TTN Console → end device → Settings → Network layer → Advanced
+MAC settings → *Desired Rx1 delay*. A changed setting applies to the next
+session (the next join), not to the running one. With 2 s, each wake is about
+3 s (~170 mA·s) shorter than with the default 5 s, since `+MSGHEX: Done`
+comes ~3 s earlier. Maintenance downlinks have arrived since then
+(2026-11-27/28).
+
 ## Power consumption
 
 `LORA_POWER_MODE` in `settings.toml`:
@@ -208,25 +297,25 @@ and is woken by the next command; it keeps its LoRaWAN session. In
 `deep_sleep` the E5 stays powered while the ESP32 sleeps, so a wake skips init
 and join and sends straight away.
 
-**Measured draw in `deep_sleep`** (2026-11-27, USB-C power meter at 100
+**Measured draw in `deep_sleep`** (2026-11-27/28, USB-C power meter at 100
 samples/s between a 5 V power bank and the XIAO, no battery; medians from
-`python3 tools/power_report.py <log.sqlite> --svg <chart.svg>`). Two ways
-to give the board its Wi-Fi credentials, measured one after the other:
+`python3 tools/power_report.py <log.sqlite> --svg <chart.svg>`). Three
+stages, measured one after the other:
 
-| | `CIRCUITPY_WIFI_*` (2.8 h, 30 cycles) | `LORA_WIFI_*` (1.4 h, 14 cycles) |
-|---|---|---|
-| Boot | 1.8 s · 35 mA · 65 mA·s | 1.8 s · 35 mA · 64 mA·s |
-| Wi-Fi join by the firmware | 4.4 s · 85 mA · 374 mA·s | — |
-| `code.py`: sensor, LoRa uplink, RX windows, … | 11.2 s · 59 mA · 653 mA·s | 11.5 s · 58 mA · 669 mA·s |
-| ↳ the LoRa transmission itself | 0.05 s · +57 mA · 3 mA·s | 0.05 s · +56 mA · 3 mA·s |
-| Before deep sleep | 4.6 s · 82 mA · 379 mA·s | 1.1 s · 52 mA · 58 mA·s |
-| **Whole wake** | **22.0 s · 1468 mA·s (0.41 mAh)** | **14.4 s · 791 mA·s (0.22 mAh)** |
-| Deep sleep | 278 s, below 1 mA | 287 s, below 1 mA |
-| **Cycle average** | **4.9 mA** | **2.6 mA** |
+| | `CIRCUITPY_WIFI_*` (2.8 h, 30 cycles) | `LORA_WIFI_*` (1.4 h, 14 cycles) | **Now:** `LORA_WIFI_*`, UART fix, RX1 delay 2 s (2.8 h, 25 cycles) |
+|---|---|---|---|
+| Boot | 1.8 s · 35 mA · 65 mA·s | 1.8 s · 35 mA · 64 mA·s | 1.9 s · 35 mA · 65 mA·s |
+| Wi-Fi join by the firmware | 4.4 s · 85 mA · 374 mA·s | — | — |
+| `code.py`: sensor, LoRa uplink, RX windows, … | 11.2 s · 59 mA · 653 mA·s | 11.5 s · 58 mA · 669 mA·s | 5.2 s · 58 mA · 301 mA·s |
+| ↳ the LoRa transmission itself | 0.05 s · +57 mA · 3 mA·s | 0.05 s · +56 mA · 3 mA·s | 0.05 s · +55 mA · 3 mA·s |
+| Before deep sleep | 4.6 s · 82 mA · 379 mA·s | 1.1 s · 52 mA · 58 mA·s | 0.3 s · 53 mA · 17 mA·s |
+| **Whole wake** | **22.0 s · 1468 mA·s (0.41 mAh)** | **14.4 s · 791 mA·s (0.22 mAh)** | **7.4 s · 384 mA·s (0.11 mAh)** |
+| Deep sleep | 278 s, below 1 mA | 287 s, below 1 mA | 293 s, below 1 mA |
+| **Cycle average** | **4.9 mA** | **2.6 mA** | **1.3 mA** |
 
 ![Board current over two deep-sleep cycles, LORA_WIFI_*](docs/power-cycle-production.svg)
 
-<details><summary>The same with <code>CIRCUITPY_WIFI_*</code></summary>
+<details><summary>The same with <code>CIRCUITPY_WIFI_*</code> (before the UART fix and the RX1 delay)</summary>
 
 ![Board current over two deep-sleep cycles, CIRCUITPY_WIFI_*](docs/power-cycle.svg)
 
@@ -239,25 +328,39 @@ In these numbers:
 - **`CIRCUITPY_WIFI_*` costs 46 % of every wake:** the firmware's Wi-Fi
   join (4.4 s at 85 mA) and a ~90 mA step of ~3.5 s before the sleep, which
   disappears with `LORA_WIFI_*` (so it is Wi-Fi-related too).
-- **The wakes are very regular:** 789–793 mA·s each with `LORA_WIFI_*`.
-- **About 6 s of `code.py` are not explained yet.** The TX comes 5.4 s
-  into the wake and the RX windows close ~2 s later, but the board stays
-  at 58 mA until 13.3 s — about 340 mA·s, 43 % of a `LORA_WIFI_*` wake.
-  That is the next thing to shorten; without it the average would be
-  about 1.5 mA.
+- **The 7 s that were missing from `code.py` had two causes:**
+  1. `busio.UART`'s default timeout is 1 s, and every `read()` with
+     nothing waiting blocked for all of it, so each AT command took ~2 s.
+     The driver now uses a 20 ms timeout: waking the E5 takes ~0.35 s
+     instead of 2.06 s, `AT` 0.26 s instead of 2.03 s (`board_hw.UART_TIMEOUT_S`).
+  2. The Things Stack's default RX1 delay is 5 s, so `+MSGHEX: Done` came
+     ~7 s after the transmission. It is 2 s now ([RX1 delay](#rx1-delay)).
+- **What is left is mostly waiting for the RX windows:** the TX comes
+  3.0 s into the wake, then the board waits ~4 s at 58 mA until RX2 has
+  passed, about 60 % of the wake. Shorter only with a 1 s RX1 delay
+  (−58 mA·s) or a light sleep during the wait.
+- **The wakes are very regular:** 383–386 mA·s each, except the two right
+  after a maintenance window (see
+  [Web Workflow on demand](#web-workflow-on-demand-lora_wifi_)).
 - **A power-on costs a lot:** the 10-minute service window after a cold
-  boot (Wi-Fi on, awake) is 644 s at 40 mA, 26 000 mA·s — as much as 33
+  boot (Wi-Fi on, awake) is 644 s at 40 mA, 26 000 mA·s — as much as 68
   production wakes.
 - **The deep-sleep floor is below this meter's 1 mA resolution.** A µA
   figure needs a different instrument, and the battery measurement is still
-  open (see the bring-up checklist). At 2.6 mA a 1000 mAh cell would last
-  about 16 days, assuming the board draws about the same current from the
+  open (see the bring-up checklist). At 1.3 mA a 1000 mAh cell would last
+  about a month, assuming the board draws about the same current from the
   LiPo as from USB.
-- **The sleep clock depends on the configuration:** with `LORA_WIFI_*` the
-  uplinks came every 301.35 s (TTN, 17 gaps) with the 12910 ppm measured
-  under `CIRCUITPY_WIFI_*`; `tools/uplink_report.py` says ~8360 ppm
-  centres it. Re-measure `LORA_SLEEP_CLOCK_PPM` after changing the Wi-Fi
-  keys (see [Uplink timing](#uplink-timing-in-deep-sleep)).
+- **The sleep clock depends on how long the wakes are:** with
+  `LORA_WIFI_*` the uplinks came every 301.35 s (TTN, 17 gaps) with the
+  12910 ppm measured under `CIRCUITPY_WIFI_*`, and after the 7 s shorter
+  wake every 300.238 s with 8360 ppm (TTN, 10.3 h, 122 gaps). So
+  settings.toml keeps one value per setup: `LORA_SLEEP_CLOCK_PPM_DEV` (used
+  when `CIRCUITPY_WIFI_SSID` is set, 12910) and `LORA_SLEEP_CLOCK_PPM_PROD`
+  (`LORA_WIFI_*` only, now 7560). The board picks by itself and the boot
+  banner names the key in use. A plain `LORA_SLEEP_CLOCK_PPM` is the
+  fallback for a missing one. Measure each in its own setup, and again
+  after anything changes the wake length (see
+  [Uplink timing](#uplink-timing-in-deep-sleep)).
 
 **Wi-Fi on every wake — choose how the board gets its Wi-Fi credentials:**
 
@@ -266,13 +369,14 @@ In these numbers:
   off again. Simple and the Web Workflow is guaranteed, but it costs an
   association every 5 minutes, which almost doubles the charge per wake
   (measured 2026-11-27, above).
-- `LORA_WIFI_SSID` / `LORA_WIFI_PASSWORD` instead: the firmware stays off
-  the air, and `code.py` connects only for the power-on window and for
-  maintenance. **But the Web Workflow does not start** on such a connection
-  (CircuitPython 10.3.2 starts it only with `CIRCUITPY_WIFI_SSID`; verified
-  2026-11-25), so a maintenance window gives Wi-Fi with nothing to connect
-  to, and the board can only be changed over USB. Use this only for a node
-  that is finished.
+- `LORA_WIFI_SSID` / `LORA_WIFI_PASSWORD` instead (production): the
+  firmware stays off the air, and `code.py` connects only for the power-on
+  window. The firmware doesn't start the Web Workflow on a connection made
+  by `code.py` (CircuitPython 10.3.2 starts it only with
+  `CIRCUITPY_WIFI_SSID`; verified 2026-11-25). So a maintenance window
+  switches the keys to `CIRCUITPY_WIFI_*` for its length and back
+  afterwards ([Web Workflow on demand](#web-workflow-on-demand-lora_wifi_)).
+  The power-on window has no Web Workflow.
 
 **USB and deep sleep:** while USB-C is connected to a computer (or a REPL is
 attached over the Web Workflow), CircuitPython only *simulates* deep sleep.
@@ -297,7 +401,8 @@ hour). The fix has two parts, both in `src/schedule.py`:
    the ESP32-S3's internal RC oscillator in deep sleep. On this board that
    clock is about 1.3% fast, so the grid alone gave 296.2 s gaps. The board
    can't detect this itself, so the error is measured from TTN's receive
-   times, and `LORA_SLEEP_CLOCK_PPM` stretches the grid to match.
+   times, and `LORA_SLEEP_CLOCK_PPM` stretches the grid to match (one
+   value per Wi-Fi setup, see [Power](#power-consumption)).
 
 All slot arithmetic uses integers. CircuitPython floats are single
 precision: at `time.time()` ≈ 9.5e8 a float resolves only 64 s, and an
@@ -335,7 +440,7 @@ The tool needs a TTN API key with Storage Integration read rights,
 
 ```
 code.py              # entrypoint — Wi-Fi, LoRa init, join, uplink loop, power modes
-boot.py              # storage.disable_usb_drive() — hands the FS to CP + workflow
+boot.py              # storage.disable_usb_drive(); Web Workflow on demand (src/web_switch.py)
 settings.toml        # gitignored — Wi-Fi creds, LoRaWAN AppKey, power mode
 settings.toml.example
 CLAUDE.md            # architecture notes for Claude Code
@@ -346,6 +451,8 @@ src/
   uplink.py          # payload composition + send
   config.py          # settings.toml reader (parses the file directly)
   schedule.py        # deep-sleep wake-slot grid (pure, host-testable)
+  websettings.py     # settings.toml key switch for the Web Workflow on demand (pure)
+  web_switch.py      # the on-device half: sleep-memory requests, safe rewrite, log
 tools/
   deploy.py          # host-side HTTP uploader
   watch.py           # tail the REPL over WebSocket, auto-reconnecting

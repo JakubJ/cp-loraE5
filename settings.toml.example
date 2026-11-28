@@ -5,11 +5,14 @@
 # soft reload silently ignores changes.
 
 # --- Wi-Fi ---
-# Either CIRCUITPY_WIFI_* (the firmware connects at every boot — including
-# every deep-sleep wake — and starts the Web Workflow), or LORA_WIFI_* (only
-# code.py connects, for the power-on window and maintenance windows — but
-# then there is NO Web Workflow: CircuitPython 10.3.2 starts it only with
-# CIRCUITPY_WIFI_SSID, verified 2026-11-25; changes need USB).
+# Either CIRCUITPY_WIFI_* (development: the firmware connects at every boot
+# — including every deep-sleep wake — and starts the Web Workflow), or
+# LORA_WIFI_* (production: half the charge per wake; code.py connects for
+# the power-on window, which has no Web Workflow). In deep_sleep with
+# LORA_WIFI_*, a maintenance downlink makes the board rename LORA_WIFI_* to
+# CIRCUITPY_WIFI_* for the window (Web Workflow up) and back afterwards; it
+# adds LORA_WEB_ON = "1" meanwhile — don't set that key by hand. Needs
+# CIRCUITPY_WEB_API_PASSWORD. See README, Web Workflow on demand.
 CIRCUITPY_WIFI_SSID = "your-wifi-ssid"
 CIRCUITPY_WIFI_PASSWORD = "your-wifi-password"
 # LORA_WIFI_SSID = "your-wifi-ssid"
@@ -47,7 +50,14 @@ LORA_POWER_MODE = "always_on"
 # Measure the mean uplink interval T over many hours of deep sleep with
 # tools/uplink_report.py --ppm <current value>, which prints the new value:
 # ppm = period * (1 + current/1e6) / T - 1, times 1e6 (current = 0 if unset).
-# LORA_SLEEP_CLOCK_PPM = "12910"
+# The value depends on the Wi-Fi setup (the firmware's Wi-Fi join makes
+# every wake longer), so there is one key per setup and the board picks:
+#   _DEV  - CIRCUITPY_WIFI_SSID set (firmware joins Wi-Fi at every wake)
+#   _PROD - LORA_WIFI_* only (no Wi-Fi at wake)
+# A plain LORA_SLEEP_CLOCK_PPM is the fallback for whichever key is missing.
+# The boot banner names the key in use. Measure each in its own setup.
+# LORA_SLEEP_CLOCK_PPM_DEV = "12910"
+# LORA_SLEEP_CLOCK_PPM_PROD = "8360"
 
 # --- Board overrides (optional; defaults per board in src/board_hw.py) ---
 # Pins are microcontroller.pin names. XIAO ESP32-S3: UART GPIO1/GPIO2,

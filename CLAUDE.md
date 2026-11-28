@@ -17,10 +17,11 @@ module, ~30 mA with Wi-Fi off). Everything about the LoRa-E5, TTN, joins,
 airtime and the gateway was verified there and still holds — same E5, same
 TTN device. On the ESP32-S3 (2026-11-24/25, USB power, no battery yet):
 init, join, uplinks, the deep-sleep wake path (24 h, same session,
-no rejoin) and the maintenance downlink (Wi-Fi back on from `code.py` with
-`CIRCUITPY_WIFI_*` set) are verified; battery sense, Wi-Fi without
-`CIRCUITPY_WIFI_SSID` and battery current are **not yet run on the board** — `docs/bringup-esp32s3.md` has the status and
-measurements. The Pico is still supported through `src/board_hw.py`.
+no rejoin), the maintenance downlink, production Wi-Fi keys
+(`LORA_WIFI_*`) and the Web Workflow on demand (2026-11-27/28) are
+verified; battery sense and battery current are **not yet run on the
+board** — `docs/bringup-esp32s3.md` has the status and measurements. The
+Pico is still supported through `src/board_hw.py`.
 
 **There is no build, no linter, and no test suite.** The only way to verify a
 change is to deploy it to real hardware and read the REPL output. Do not claim a
@@ -106,9 +107,10 @@ shows the traceback that `watch.py` missed.
 Output stops ~0.4 s after the device goes quiet, so long `time.sleep()` calls
 in a `--send` lose their output; print progress while waiting.
 
-## settings.toml has three consumers
+## settings.toml has four consumers
 
-One gitignored file at the CIRCUITPY root, read by three different things:
+One gitignored file at the CIRCUITPY root, read by three different things
+and rewritten by a fourth:
 
 1. **CircuitPython firmware**, before `code.py` runs — `CIRCUITPY_WIFI_*` and
    `CIRCUITPY_WEB_API_PASSWORD`. With `CIRCUITPY_WIFI_SSID` set the firmware
@@ -118,13 +120,17 @@ One gitignored file at the CIRCUITPY root, read by three different things:
    window and maintenance windows — but then **there is no Web Workflow**:
    on 10.3.2 the firmware starts its HTTP server only when
    `CIRCUITPY_WIFI_SSID` is set, and a connection from `code.py` or the REPL
-   doesn't start it (port 80 refused, verified 2026-11-25). Such a board can
-   only be changed over USB. Also, "Code done running" drops a connection
-   made by user code. `boot.py` does no networking
-   at all: it only calls `storage.disable_usb_drive()`, which hands the
-   filesystem to CircuitPython and the Web Workflow (uploads get HTTP 409
-   while a computer has the drive mounted); the trade-off is that USB shows no
-   CIRCUITPY drive, so recovery goes through safe mode.
+   doesn't start it (port 80 refused, verified 2026-11-25) — hence item 4.
+   Also, "Code done running" drops a connection made by user code. The
+   firmware tries to start the Web Workflow twice per boot: in `start_mp()`
+   *before* `boot.py` runs (`main.c`, `run_boot_py()`) and in
+   `supervisor_workflow_start()` after it; only the second sees changes
+   `boot.py` makes, and neither stops a connection the first one made.
+   `boot.py` does no networking. It calls `storage.disable_usb_drive()`,
+   which hands the filesystem to CircuitPython and the Web Workflow (uploads
+   get HTTP 409 while a computer has the drive mounted; the trade-off is
+   that USB shows no CIRCUITPY drive, so recovery goes through safe mode),
+   then `web_switch.boot()` (item 4).
 2. **`src/config.py`** on-device — the `LORA_*` keys (plus `CIRCUITPY_WIFI_*`
    for `_wifi_on()`). It parses the file itself rather than `import settings`,
    because some CP builds don't generate that module. Parsed once and cached
@@ -132,6 +138,24 @@ One gitignored file at the CIRCUITPY root, read by three different things:
    `LORA_BATTERY_PIN` (`""` disables), `LORA_BATTERY_DIVIDER`.
 3. **`tools/deploy.py` / `tools/repl.py`** on the host — the web password, via
    regex over the repo-local copy.
+4. **`boot.py` → `src/web_switch.py`** rewrites the board's own copy for
+   the Web Workflow on demand (README has the flow). A maintenance
+   downlink in `deep_sleep` with `LORA_WIFI_*` makes `code.py` store
+   `CMD_ENABLE` in `alarm.sleep_memory` (bytes 8–11; the schedule slot is
+   0–6) and deep-sleep 1 s; `boot.py` then renames `LORA_WIFI_SSID/PASSWORD`
+   → `CIRCUITPY_WIFI_*` in place and adds `LORA_WEB_ON = "1"` (write
+   `settings.new`, read back, rename the old file to `settings.bak`, rename
+   the new one in, delete the backup; `_heal()` finishes an interrupted
+   swap). After the window `code.py` stores `CMD_DISABLE` before every sleep
+   while the marker is there, and `boot.py` switches back whenever it sees
+   the marker without `CMD_ENABLE`. The wake that switches back still joins
+   Wi-Fi once (the pre-`boot.py` Web Workflow start, see item 1): ~920
+   mA·s instead of 384. A reload during the window (`_reloaded()`) resumes
+   it without a join. Every action goes to `/web_switch.log` (2 kB cap) —
+   `boot_out.txt` only holds the latest boot. `websettings.py` is pure and
+   host-tested; the host simulation (stub modules, fake E5, temp CIRCUITPY)
+   is not in the repo. `config.firmware_wifi()` is True while switched, so
+   `LORA_SLEEP_CLOCK_PPM_DEV` applies then.
 
 **`deploy.py` never uploads `settings.toml`** (`DEFAULT_FILES` is `code.py`,
 `boot.py`, `src/*.py`) — that's deliberate; secrets go over USB once. Once the
@@ -243,12 +267,20 @@ uplink costs < 0.01 mAh. Levers:
   `tools/power_report.py`, README Power consumption): a wake is 22 s at
   67 mA mean (0.41 mAh) — boot 1.9 s, firmware Wi-Fi 4.4 s, `code.py`
   12.3 s at 58 mA (the LoRa TX is 50 ms of it), a ~90 mA step of 3.7 s
-  before sleep — 4.9 mA average; ~10 s after the uplink are unexplained. **Schedule:** a fixed sleep drifted +5.7 s per cycle (the boot
+  before sleep — 4.9 mA average. With `LORA_WIFI_*`, the 20 ms UART
+  timeout and RX1 delay 2 s (2026-11-28): **7.4 s, 384 mA·s, 1.3 mA
+  average** — boot 1.9 s at 35 mA, TX 3.0 s into the wake, then ~4 s at
+  58 mA waiting for RX1/RX2; the "unexplained" seconds of earlier
+  measurements were the 1 s UART timeout and TTN's 5 s RX1 delay. **Schedule:** a fixed sleep drifted +5.7 s per cycle (the boot
   before `code.py` isn't measurable from `code.py`), so `src/schedule.py`
   keeps an absolute grid of RTC slots in `alarm.sleep_memory` (the RTC
   survives deep sleep, verified 2026-11-25). The RTC and the wake alarm run
   from the RC oscillator during sleep, ~1.3 % fast on this board (300 s →
   296.2 s, 2026-11-25); `LORA_SLEEP_CLOCK_PPM` stretches the grid to match.
+  The right value depends on the Wi-Fi setup (12910 with `CIRCUITPY_WIFI_*`,
+  ~8360 with `LORA_WIFI_*`, 2026-11-27), so `config.sleep_clock_ppm()` reads
+  `LORA_SLEEP_CLOCK_PPM_DEV` when `CIRCUITPY_WIFI_SSID` is set, else
+  `LORA_SLEEP_CLOCK_PPM_PROD`, falling back to the plain key.
   The board can't see that error itself — measure it from TTN uplink times.
   **Verified over 24 h (2026-11-25/26)** with `LORA_SLEEP_CLOCK_PPM =
   "12760"`: 299.96 s mean over 284 gaps (σ 0.74 s, 297.3–302.2 s), phase
@@ -335,6 +367,21 @@ airtime budget as invalid until it is sorted.
 
 - `AT+MSGHEX` (unconfirmed) is what we use; `AT+CMSGHEX` (confirmed) exists in
   `send_hex(confirmed=True)` but costs downlink airtime — actuators only.
+- **UART timeout:** `board_hw.new_uart()` passes `timeout=UART_TIMEOUT_S`
+  (20 ms). `busio.UART` defaults to 1 s and every `read()` with nothing
+  waiting blocks for all of it — the driver's own deadlines never fired in
+  time, each AT command took ~2 s and `wake()` 2.06 s (measured
+  2026-11-27; now `AT` 0.26 s, wake ~0.35 s). `_drain(t)` therefore reads
+  for the whole `t` instead of stopping at the first empty read, or the
+  E5's late `+LOWPOWER: WAKEUP` would leak into the next command.
+- **RX1 delay is the network's:** the join-accept sets it (TTN default
+  5 s), so `+MSGHEX: Done` comes RX1 delay + ~1.5 s after the TX and the
+  ESP32 waits for it at 58 mA. The device is set to 2 s in TTN (MAC
+  settings → desired RX1 delay); the session picks a change up at the next
+  join. `AT+DELAY` shows the E5's default (`RX1,1000`), not the session's
+  value — check `mac_state.current_parameters.rx1_delay` through the NS
+  API instead. Never change it on the E5 alone: the network would still
+  send in the old window.
 - **Reply format (firmware 4.0.11, seen on hardware):** there is no bare `OK`.
   Every reply is `+<NAME>: ...` where `<NAME>` is the command without `AT+`
   (`AT` → `+AT: OK`, `AT+DR=EU868` → `+DR: EU868`, `AT+MODE=LWOTAA` →

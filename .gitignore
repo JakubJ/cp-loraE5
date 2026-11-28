@@ -1,5 +1,6 @@
 # Secrets — NEVER commit the real settings.toml (Wi-Fi creds + LoRaWAN AppKey).
 settings.toml
+settings.*.toml
 
 # Python
 __pycache__/

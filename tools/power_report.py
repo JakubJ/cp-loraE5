@@ -224,10 +224,12 @@ def svg_chart(T, I, p, nxt, path):
             % (x(t) + 14, y(125), INK, label))
 
     # Panel 2: the first wake at full resolution, with phases.
-    a, b = -1.0, 24.0
+    # Time axis sized to the wake (+2 s of sleep), in whole 2-s ticks.
+    a, b = -1.0, float(max(12, 2 * int((T[p["end"]] - base + 3) / 2)))
     data = [(T[k] - base, I[k]) for k in range(s - 200, p["end"] + 300) if a <= T[k] - base <= b]
     y0, h = 380, 200
-    x, y = panel(y0, h, a, b, 300, range(0, 25, 2), lambda t: "%d s" % t, data,
+    x, y = panel(y0, h, a, b, 300, range(0, int(b) + 1, 1 if b <= 12 else 2),
+                 lambda t: "%d s" % t, data,
                  "One wake-up in detail (every sample)")
     for idx, (name, i0, i1) in enumerate(p["parts"]):
         t0, t1 = T[i0] - base, T[i1] - base

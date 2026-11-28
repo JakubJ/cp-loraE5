@@ -118,8 +118,9 @@ class LoraE5:
         """Read one CRLF-terminated line. Returns bytes (possibly empty) or None on timeout."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            # Read 1 byte with the remaining timeout. busio.UART.read(n) returns
-            # up to n bytes (None if nothing available within its own internal wait).
+            # busio.UART.read(n) returns up to n bytes, or None after the
+            # UART's own timeout — keep that short (board_hw.UART_TIMEOUT_S):
+            # this loop can't end before a read returns.
             chunk = self._uart.read(1)
             if chunk is None:
                 continue
@@ -135,12 +136,15 @@ class LoraE5:
         return line if line else None
 
     def _drain(self, timeout=0.05):
-        """Discard any pending bytes (used between commands)."""
+        """Discard whatever arrives within `timeout` (used between commands).
+
+        Runs for the whole `timeout`: with a short UART timeout an empty read
+        only means "nothing yet", and wake() relies on catching the E5's late
+        `+LOWPOWER: WAKEUP` here.
+        """
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            n = self._uart.read(64)
-            if not n:
-                break
+            self._uart.read(64)
 
     def _send_cmd(self, cmd, expect=None, timeout=2.0, retries=3):
         """Send `cmd` (str) + CRLF; collect response lines until one matches `expect`

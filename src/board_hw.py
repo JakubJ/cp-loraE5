@@ -96,11 +96,20 @@ def _pin(name):
         raise RuntimeError(f"no pin {name!r} on this board (microcontroller.pin)")
 
 
+# busio.UART's default timeout is 1 s, and every read() with nothing waiting
+# blocks for all of it. LoraE5 polls with its own deadlines, so with the
+# default each AT command took ~2 s (drain + the trailing-line wait) and a
+# deep-sleep wake spent ~4 s of its 14 s awake in idle UART reads
+# (measured 2026-11-27: AT 2028 ms -> 256 ms, wake() 2056 ms -> ~350 ms).
+UART_TIMEOUT_S = 0.02
+
+
 def new_uart(baudrate):
     """A busio.UART to the LoRa-E5 on this board's pins."""
     import busio
     p = profile()
-    return busio.UART(_pin(p["uart_tx"]), _pin(p["uart_rx"]), baudrate=baudrate)
+    return busio.UART(_pin(p["uart_tx"]), _pin(p["uart_rx"]), baudrate=baudrate,
+                      timeout=UART_TIMEOUT_S)
 
 
 def battery_voltage(samples=16):

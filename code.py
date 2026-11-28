@@ -30,7 +30,11 @@ Maintenance window (wifi_window / deep_sleep): a TTN downlink on FPort
 MAINT_PORT reopens Wi-Fi for N minutes, N = first payload byte (empty
 payload = MAINT_DEFAULT_MIN, 0 = close now, capped at MAINT_MAX_MIN). Class A:
 it is delivered in the RX window after the next uplink, so it takes effect
-within one period. No power-cycle and no join needed.
+within one period. No power-cycle and no join needed. In deep_sleep with
+LORA_WIFI_* (no CIRCUITPY_WIFI_SSID, hence no Web Workflow from code.py's
+own connection), the window brings the Web Workflow up anyway: boot.py
+switches settings.toml to CIRCUITPY_WIFI_* for the window and back after
+it, across 1-s deep sleeps (src/websettings.py, src/web_switch.py).
 
 Resilience:
   - No hardware watchdog. On CircuitPython 10.2.1 (Pico 2 W),
@@ -51,7 +55,8 @@ import time
 import microcontroller
 import wifi
 
-from src import board_hw, config, schedule
+from src import board_hw, config, schedule, web_switch
+from src import websettings
 from src.lora_e5 import LoraE5, ATError
 from src.uplink import build_payload, send as send_uplink
 
@@ -159,6 +164,18 @@ def _woke_from_deep_sleep():
         return False
 
 
+def _reloaded():
+    """True if code.py was restarted by a reload (auto-reload after an
+    upload, Ctrl-D, supervisor.reload()) rather than by a reset or wake."""
+    try:
+        import supervisor
+        reasons = [getattr(supervisor.RunReason, n, None) for n in
+                   ("AUTO_RELOAD", "SUPERVISOR_RELOAD", "REPL_RELOAD")]
+        return supervisor.runtime.run_reason in reasons
+    except Exception:
+        return False
+
+
 def _stored_slot():
     """RTC time of the slot the last deep sleep was aimed at, or None."""
     try:
@@ -192,6 +209,16 @@ def _deep_sleep(seconds, slot_ms=None):
         alarm.sleep_memory[0:schedule.SIZE] = schedule.pack(slot_ms)
     except Exception as e:   # no RTC / sleep_memory: the wake falls back
         print(f"[power] could not store the wake slot: {e}")
+    if config.web_switched():
+        # The board switched settings.toml to CIRCUITPY_WIFI_* for a window
+        # that is over now: boot.py switches it back at the wake. Asked
+        # before every sleep until it's done (a sleep with a REPL attached is
+        # only simulated and doesn't run boot.py).
+        try:
+            web_switch.request(websettings.CMD_DISABLE)
+            print("[web] switching back to LORA_WIFI_* at the wake")
+        except Exception as e:
+            print(f"[web] could not request the switch back: {e}")
     print(f"[power] deep sleep {seconds:.1f}s")
     wake = alarm.time.TimeAlarm(monotonic_time=time.monotonic() + seconds)
     alarm.exit_and_deep_sleep_until_alarms(wake)
@@ -316,16 +343,48 @@ def _maintenance_minutes(lora, mode):
     return min(data[0], MAINT_MAX_MIN) if data else MAINT_DEFAULT_MIN
 
 
-def _apply_maintenance(minutes, window_ends):
+def _request_web_window(minutes):
+    """deep_sleep with LORA_WIFI_*: Wi-Fi from code.py brings no Web Workflow
+    (it needs CIRCUITPY_WIFI_SSID at boot), so have boot.py switch the keys
+    and wake in 1 s with the Web Workflow up (src/websettings.py). Returns
+    only if that isn't possible here; the caller then opens a plain window.
+    """
+    if not (board_hw.has_alarm() and config.web_switch_possible()):
+        return
+    try:
+        web_switch.request(websettings.CMD_ENABLE, minutes)
+    except Exception as e:
+        print(f"[web] could not request the Web Workflow: {e}")
+        return
+    print(f"[web] Web Workflow for {minutes} min: switching to "
+          "CIRCUITPY_WIFI_* at the wake")
+    _deep_sleep(1)
+
+
+def _apply_maintenance(minutes, window_ends, mode):
     """Open (minutes > 0) or close (0) the Wi-Fi window. Returns the new end."""
     if minutes is None:
         return window_ends
     if minutes == 0:
         print("[maint] window closed by downlink")
         return time.monotonic()      # expires at the check right after this
+    if mode == "deep_sleep":
+        _request_web_window(minutes)     # returns only if it can't
     print(f"[maint] Wi-Fi window open for {minutes} min")
     _wifi_on()
     return time.monotonic() + minutes * 60
+
+
+def _web_window(period, minutes, first_uplink_s):
+    """Stay awake with the Web Workflow up for `minutes`, uplinking on
+    schedule in the existing session (no join); never returns. At the end
+    the loop deep-sleeps, and _deep_sleep() asks boot.py to switch back."""
+    print(f"[web] Web Workflow window: {minutes} min")
+    _wait_for_wifi(WIFI_WAIT_S)
+    lora = _new_lora()
+    window_ends = time.monotonic() + minutes * 60
+    _run(lora, "deep_sleep", period, window_ends,
+         time.monotonic_ns() + first_uplink_s * _NS, joined=True)
 
 
 # ---------------------------------------------------------------- main loop
@@ -354,7 +413,8 @@ def _uplink_loop(lora, mode, period, window_ends, next_ns):
         next_ns += period_ns
         if not _uplink_once(lora):
             return window_ends
-        window_ends = _apply_maintenance(_maintenance_minutes(lora, mode), window_ends)
+        window_ends = _apply_maintenance(_maintenance_minutes(lora, mode),
+                                         window_ends, mode)
         if window_ends is not None and time.monotonic() >= window_ends:
             window_ends = None
             _wifi_off()
@@ -386,6 +446,19 @@ def _after_deep_sleep(period, appkey, joineui, started_ns):
     now_ms = time.time() * 1000      # ints only: floats are single precision
     slot_ms = _stored_slot()
     on_grid, late_ms = schedule.check_wake(now_ms, slot_ms)
+    try:
+        web = web_switch.take()
+    except Exception as e:
+        web = None
+        print(f"[web] could not read the request: {e}")
+    if web is not None and web[0] == websettings.CMD_ENABLED:
+        # boot.py switched to CIRCUITPY_WIFI_*, the firmware has the Web
+        # Workflow up. The uplink that carried the downlink went out ~10 s
+        # ago, so the next one is due in about a period.
+        _web_window(period, web[1] or MAINT_DEFAULT_MIN, period - 10)
+    if web is not None:
+        print(f"[web] request {web[0]} was not carried out by boot.py "
+              "(see boot_out.txt)")
     _wifi_off()
     lora = _new_lora()
     sent = _uplink_once(lora)
@@ -395,7 +468,7 @@ def _after_deep_sleep(period, appkey, joineui, started_ns):
         sent = _uplink_once(lora)
     minutes = _maintenance_minutes(lora, "deep_sleep") if sent else None
     if minutes:
-        window_ends = _apply_maintenance(minutes, None)
+        window_ends = _apply_maintenance(minutes, None, "deep_sleep")
         _run(lora, "deep_sleep", period, window_ends,
              started_ns + period * _NS, joined=True)   # never returns
     if on_grid:
@@ -423,6 +496,12 @@ def main():
         _after_deep_sleep(period, appkey, joineui, started_ns)
         return  # not reached: deep sleep restarts code.py
 
+    if mode == "deep_sleep" and config.web_switched() and _reloaded():
+        # A deploy (or Ctrl-D) during a Web Workflow window: the E5 was not
+        # reset and still holds the session, so carry on without a join.
+        # The window starts over; the first uplink waits a full period.
+        _web_window(period, WIFI_SERVICE_WINDOW_S // 60, period)
+
     _bring_up_wifi(mode)
     deveui = config.deveui()
     hw = board_hw.profile()
@@ -437,7 +516,8 @@ def main():
     print(f"  Region:   {REGION}  DR: {DATA_RATE}  Port: {UPLINK_PORT}  Period: {period}s")
     print(f"  Power:    {mode}  (maintenance downlink: FPort {MAINT_PORT})")
     # Read at cold boot, with Wi-Fi up, so a bad value fails where it shows.
-    print(f"  Sleep clock correction: {config.sleep_clock_ppm():+d} ppm")
+    print(f"  Sleep clock correction: {config.sleep_clock_ppm():+d} ppm "
+          f"({config.sleep_clock_ppm_key()})")
     if mode == "deep_sleep" and not board_hw.has_alarm():
         print("  WARNING:  this build has no `alarm` module; deep_sleep "
               "falls back to wifi_window (Wi-Fi off, no deep sleep)")

@@ -124,6 +124,20 @@ def uplink_period_seconds():
         )
     return n
 
+def sleep_clock_ppm_key():
+    """The settings key that sleep_clock_ppm() reads, chosen by Wi-Fi setup.
+
+    The correction differs between the two configurations (measured
+    2026-11-27: 12910 ppm with CIRCUITPY_WIFI_*, ~8360 with LORA_WIFI_*):
+    the firmware's Wi-Fi join makes every wake ~8 s longer. So there are
+    two keys — _DEV for CIRCUITPY_WIFI_* (firmware joins Wi-Fi at every
+    wake, Web Workflow up), _PROD for LORA_WIFI_* — and the plain
+    LORA_SLEEP_CLOCK_PPM serves as the fallback for both.
+    """
+    key = "LORA_SLEEP_CLOCK_PPM_" + ("DEV" if firmware_wifi() else "PROD")
+    return key if _opt(key) else "LORA_SLEEP_CLOCK_PPM"
+
+
 def sleep_clock_ppm():
     """How fast the deep-sleep clock runs (ppm, + = fast). Default 0.
 
@@ -131,15 +145,16 @@ def sleep_clock_ppm():
     and the wake alarm both run from it, so the error can't be seen from
     the board itself — it is measured from TTN uplink times.
     """
-    raw = _opt("LORA_SLEEP_CLOCK_PPM")
+    key = sleep_clock_ppm_key()
+    raw = _opt(key)
     if not raw:
         return 0
     try:
         n = int(raw)
     except (TypeError, ValueError):
-        raise RuntimeError(f"LORA_SLEEP_CLOCK_PPM must be an int; got {raw!r}")
+        raise RuntimeError(f"{key} must be an int; got {raw!r}")
     if abs(n) > 100000:
-        raise RuntimeError("LORA_SLEEP_CLOCK_PPM must be within +-100000 (10 %)")
+        raise RuntimeError(f"{key} must be within +-100000 (10 %)")
     return n
 
 
@@ -177,6 +192,19 @@ def firmware_wifi():
     """True if CIRCUITPY_WIFI_SSID is set, i.e. the firmware itself connects
     to Wi-Fi at every boot — including every deep-sleep wake."""
     return bool(_opt("CIRCUITPY_WIFI_SSID"))
+
+
+def web_switched():
+    """True if the board itself switched LORA_WIFI_* to CIRCUITPY_WIFI_* for
+    a maintenance window (src/websettings.py) and must switch it back."""
+    return bool(_opt("LORA_WEB_ON"))
+
+
+def web_switch_possible():
+    """True if a maintenance downlink can bring up the Web Workflow by
+    switching LORA_WIFI_* to CIRCUITPY_WIFI_* (src/websettings.py)."""
+    return (not firmware_wifi() and bool(_opt("LORA_WIFI_SSID"))
+            and bool(_opt("CIRCUITPY_WEB_API_PASSWORD")))
 
 
 def wifi_credentials():

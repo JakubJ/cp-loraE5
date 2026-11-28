@@ -7,10 +7,10 @@ per 24 h, see README) is spent deliberately. Watch the node through TTN
 Mark each step with the date and result when done; move verified facts into
 README/CLAUDE.md. All times below are Europe/Prague (CET, UTC+1).
 
-## Status 2026-11-26
+## Status 2026-11-28
 
-Board: XIAO ESP32-S3 Plus, MAC `28:84:85:8A:C0:2C`, Web Workflow at
-`172.28.3.14`, hostname `cpy-esp32_s3_sense-2884858ac02c`. All current
+Board: XIAO ESP32-S3 Plus, MAC `28:84:85:8A:C0:2C` (give it a DHCP
+reservation: the address changed between windows), hostname `cpy-esp32_s3_sense-2884858ac02c`. All current
 readings were taken with USB-C meters between a USB-C power bank and the
 XIAO's USB-C, **no battery fitted** — see [Current
 measurements](#current-measurements-2026-11-24-usb-power-no-battery).
@@ -21,7 +21,10 @@ step 5 (maintenance downlink in deep sleep), which also settles step 3's
 parser question; step 6 (answer: no Web Workflow without
 `CIRCUITPY_WIFI_SSID`); the schedule-drift fix; step 7's 24-hour run on
 USB power ([Day run](#day-run-2026-11-2526-deep_sleep-usb-power): no
-join, 299.96 s mean, −0.5 s/h, with `LORA_SLEEP_CLOCK_PPM = "12760"`).
+join, 299.96 s mean, −0.5 s/h, with `LORA_SLEEP_CLOCK_PPM = "12760"`);
+since 2026-11-27 production keys (`LORA_WIFI_*`) with the Web Workflow on
+demand (step 6), the 20 ms UART timeout and RX1 delay 2 s: a wake is
+7.4 s / 384 mA·s, 1.3 mA average (README, Power consumption).
 Not done: everything that needs the LiPo. Joins on 2026-11-25: 09:00,
 09:06, 09:17, 11:17, 13:33; none since.
 
@@ -263,10 +266,16 @@ to step 4's configuration. Cost: 3 joins (09:00, 09:06 USB re-plug, 09:17).
 - [x] Renamed back over the serial REPL (`storage.remount("/", False)`
       works there because `boot.py` disabled the USB drive), power bank
       again: Web Workflow answered at 09:16:39.
-- Idea, not done: a maintenance downlink could write `CIRCUITPY_WIFI_SSID`
-  into `settings.toml` and reset, and the window end rename it back — the
-  low wake cost of `LORA_WIFI_*` with remote access on demand. Needs a
-  writable filesystem from `boot.py` and a join-free path after such resets.
+- [x] **Web Workflow on demand** (2026-11-27/28, power bank, no join): a
+      maintenance downlink makes `code.py` deep-sleep 1 s, `boot.py`
+      renames the keys to `CIRCUITPY_WIFI_*` (plus a marker) and the
+      firmware starts the Web Workflow 13 s after the uplink; the next wake
+      after the window renames them back. Three windows (22:35 10 min,
+      09:27 10 min, 09:53 1 min), PUT/DELETE/deploy during them (reloads
+      resumed the window, same DevAddr `260BB081`), `/web_switch.log`
+      shows each switch. The switch-back wake still joins Wi-Fi once
+      (~920 mA·s): the firmware starts the Web Workflow before `boot.py`
+      too. Details: README, Web Workflow on demand.
 
 ## 7. 24-hour run
 
@@ -350,7 +359,7 @@ python3 tools/uplink_report.py --app <ttn-app-id> \
 | Does `GPIO10` (`ADC_BAT`) sense the battery on the Plus? | 2 |
 | Exact downlink line format on E5 firmware 4.0.11 | 3 — `parse_downlink()` accepts it (step 5, 2026-11-25); raw line not captured |
 | Does the E5 stay asleep (no random wakes) with the pull-up? | 4 (current, TTN) — no extra draw seen on USB, 2026-11-24; 7 h with no session loss |
-| Deep-sleep current and wake energy | 4, 6 — USB only so far: ~0 mA on a second meter (the 42 mA was the KM003C's own draw); wake 22 s / 0.41 mAh, 4.9 mA average (2026-11-27) |
-| Web Workflow without `CIRCUITPY_WIFI_SSID`? | 6 — **no** (2026-11-25) |
+| Deep-sleep current and wake energy | 4, 6 — USB only so far: ~0 mA on a second meter (the 42 mA was the KM003C's own draw); wake 22 s / 0.41 mAh, 4.9 mA average with `CIRCUITPY_WIFI_*` (2026-11-27); 7.4 s / 0.11 mAh, 1.3 mA with `LORA_WIFI_*`, UART fix, RX1 delay 2 s (2026-11-28) |
+| Web Workflow without `CIRCUITPY_WIFI_SSID`? | 6 — **no** (2026-11-25); on demand by switching the keys for a window — **yes** (2026-11-27/28) |
 | Does the RTC survive deep sleep? How accurate is the sleep clock? | 4, 7 — yes; ~12900 ppm fast (RC oscillator), corrected by `LORA_SLEEP_CLOCK_PPM`: 299.96 s mean over 24 h |
 | Does `wifi.radio.enabled = True` + `connect()` restore the Web Workflow? | 5 — **yes** (2026-11-25, with `CIRCUITPY_WIFI_*` set) |
