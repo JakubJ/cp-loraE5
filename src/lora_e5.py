@@ -1,16 +1,16 @@
 """Thin Seeed LoRa-E5 AT command driver for CircuitPython.
 
 Designed for OTAA on EU868 with ADR off and SF7 fixed. Handles the
-+JOIN:/+MSGHEX: event streams, timeouts, retries, and AT+LOWPOWER sleep
-(sleep() after an uplink; every command wakes the module first).
++JOIN:/+MSGHEX: event streams, timeouts, retries, AT+LOWPOWER sleep
+(sleep() after an uplink; every command wakes the module first) and
+downlinks received in the uplink's RX windows (take_downlink()).
+Board-independent: the caller passes in the UART (src/board_hw.py).
 
 Reference: LoRa-E5 AT Command Specification V1.1
 https://files.seeedstudio.com/products/SenseCAP/LoRa-E5%20mini%20module/LoRa-E5%20AT%20Command%20Specification_V1.1%20.pdf
 """
 
 import time
-
-import busio
 
 
 class ATError(Exception):
@@ -53,6 +53,30 @@ def _redact(text):
     return text
 
 
+def parse_downlink(text):
+    """Parse a downlink line into (port, bytes), or return None.
+
+    The E5 reports a received downlink inside the uplink's event stream, e.g.
+    `+MSGHEX: PORT: 10; RX: "0A"` (an empty payload is `RX: ""`). Pure
+    function, so it can be checked on the host. The exact format is from the
+    Seeed AT spec and not yet seen on our hardware; anything that doesn't
+    parse cleanly returns None, so an unexpected shape costs only the
+    downlink, never the uplink.
+    """
+    if "PORT:" not in text or 'RX: "' not in text:
+        return None
+    try:
+        port_part = text.split("PORT:", 1)[1].split(";", 1)[0].strip()
+        port = int(port_part)
+        data_hex = text.split('RX: "', 1)[1].split('"', 1)[0].replace(" ", "")
+        if len(data_hex) % 2:
+            return None
+        data = bytes(int(data_hex[i:i + 2], 16) for i in range(0, len(data_hex), 2))
+    except (ValueError, IndexError):
+        return None
+    return port, data
+
+
 def _is_error(text):
     """E5 4.0.x reports `+<NAME>: ERROR(<n>)`; older docs show `+ERR`."""
     return "ERROR(" in text or text.startswith("+ERR")
@@ -72,10 +96,19 @@ class LoraE5:
         self._debug = debug
         self._buf = bytearray()
         # We don't know whether the module is asleep: after a deep-sleep wake
-        # of the Pico it still is (AT+LOWPOWER from the previous run). Assume
+        # of the host board it still is (AT+LOWPOWER from the previous run). Assume
         # so; waking an awake module is harmless (see wake()).
         self._asleep = True
         self._lowpower_ok = True
+        self._downlink = None
+
+    def take_downlink(self):
+        """The (port, bytes) downlink received with the last uplink, or None.
+
+        Cleared on read, so one downlink triggers its action only once.
+        """
+        dl, self._downlink = self._downlink, None
+        return dl
 
     def _feed(self):
         pass  # no-op while watchdog is disabled
@@ -85,8 +118,9 @@ class LoraE5:
         """Read one CRLF-terminated line. Returns bytes (possibly empty) or None on timeout."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            # Read 1 byte with the remaining timeout. busio.UART.read(n) returns
-            # up to n bytes (None if nothing available within its own internal wait).
+            # busio.UART.read(n) returns up to n bytes, or None after the
+            # UART's own timeout — keep that short (board_hw.UART_TIMEOUT_S):
+            # this loop can't end before a read returns.
             chunk = self._uart.read(1)
             if chunk is None:
                 continue
@@ -102,12 +136,15 @@ class LoraE5:
         return line if line else None
 
     def _drain(self, timeout=0.05):
-        """Discard any pending bytes (used between commands)."""
+        """Discard whatever arrives within `timeout` (used between commands).
+
+        Runs for the whole `timeout`: with a short UART timeout an empty read
+        only means "nothing yet", and wake() relies on catching the E5's late
+        `+LOWPOWER: WAKEUP` here.
+        """
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            n = self._uart.read(64)
-            if not n:
-                break
+            self._uart.read(64)
 
     def _send_cmd(self, cmd, expect=None, timeout=2.0, retries=3):
         """Send `cmd` (str) + CRLF; collect response lines until one matches `expect`
@@ -325,7 +362,10 @@ class LoraE5:
         return bool(joined)
 
     def send_hex(self, hex_payload, port=None, confirmed=False, timeout=15.0):
-        """Send `hex_payload`. Returns True on Done, False on RX timeout / +CMSGERR."""
+        """Send `hex_payload`. Returns True on Done, False on RX timeout / +CMSGERR.
+
+        A downlink that arrives in the RX windows is kept for take_downlink().
+        """
         self._feed()
         if port is not None:
             self.set_port(port)
@@ -339,6 +379,7 @@ class LoraE5:
         # mistaken for this message's `Done`.
         self._drain(0.2)
         self._buf = bytearray()
+        self._downlink = None
         self._uart.write(f'{cmd}="{hex_payload}"\r\n'.encode("ascii"))
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -355,6 +396,10 @@ class LoraE5:
                 continue  # not a reply to this command
             if _is_error(text) or "Please join network first" in text:
                 raise ATError(f"{cmd} failed: {text}")
+            dl = parse_downlink(text)
+            if dl is not None:
+                self._downlink = dl
+                print(f"[downlink] port {dl[0]} data {dl[1].hex().upper() or '(empty)'}")
             if "Done" in text:
                 return True
             if "+CMSGERR" in text or "RX timeout" in text:

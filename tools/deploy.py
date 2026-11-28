@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Push .py files from this repo to the Pico 2W over the Adafruit Web Workflow.
+"""Push .py files from this repo to the board over the Adafruit Web Workflow.
 
 Usage:
     python3 tools/deploy.py [--host HOST] [--password PASSWORD] [--files PATH...]
 
 Defaults:
-  --host     pico.local (overridable via PICO_HOST env var)
+  --host     pico.local (overridable via PICO_HOST env var; the name is a
+             leftover from the first board — pass the board's IP)
   --password read from local settings.toml (CIRCUITPY_WEB_API_PASSWORD), or prompt
   --files    all src/*.py, boot.py, then code.py
 
@@ -15,7 +16,7 @@ crashes to the >>> prompt, where later uploads no longer reload it.
 
 Examples:
     python3 tools/deploy.py                            # default set, default host
-    python3 tools/deploy.py --host 172.26.25.121       # explicit IP
+    python3 tools/deploy.py --host 192.0.2.10          # explicit IP
     PICO_HOST=my-pico.local python3 tools/deploy.py    # via env
     python3 tools/deploy.py --files code.py            # upload one file
 """
@@ -84,7 +85,7 @@ def probe(host, password, timeout=4):
 
 
 def wait_for_workflow(host, password, attempts=20, gap=2.0):
-    """Poll the workflow until it responds (for Picos that are watchdog-rebooting).
+    """Poll the workflow until it responds (for boards that are rebooting).
 
     Returns silently on first 200; sys.exits on persistent auth failure or unreachable.
     """
@@ -111,7 +112,7 @@ def upload(host, password, local_path, remote_path=None):
 
     `local_path` is the absolute path on the host filesystem; we strip it down to
     a path relative to ROOT so the URL is /fs/<repo-relative>, not /fs/<absolute>.
-    The Pico's /fs/ paths must be relative to the CIRCUITPY root.
+    The board's /fs/ paths must be relative to the CIRCUITPY root.
     """
     if remote_path is None:
         remote_path = str(local_path.relative_to(ROOT)).replace(os.sep, "/")
@@ -143,7 +144,7 @@ def upload(host, password, local_path, remote_path=None):
 
 
 def mkdir(host, password, dir_path):
-    """Create a directory on the Pico (and any missing parents) via PUT to /fs/<dir>/.
+    """Create a directory on the board (and any missing parents) via PUT to /fs/<dir>/.
 
     The Web Workflow treats a path ending in '/' as a directory creation request
     and walks up with mkdir_parents; it returns 201 Created or 204 No Content.
@@ -229,7 +230,7 @@ def main():
     print(f"Deploying {len(files)} file(s) to http://{args.host}/ :")
     for f in files:
         upload(args.host, password, ROOT / f)
-    print("Done. The Pico auto-reloads code.py in ~3 s.")
+    print("Done. The board auto-reloads code.py in ~3 s (a reload is a new LoRaWAN join).")
 
 
 if __name__ == "__main__":

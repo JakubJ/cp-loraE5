@@ -11,7 +11,7 @@ from .cayennelpp import encode_readings
 def build_payload(temperature_c, voltage_v=None):
     """Encode readings into a Cayenne LPP hex string ready for AT+MSGHEX.
 
-    `voltage_v=None` omits the voltage channel (RP2350 doesn't expose cpu.voltage).
+    A None reading omits its channel (e.g. no battery sense on this board).
     """
     return encode_readings(temperature_c, voltage_v)
 

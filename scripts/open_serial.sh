@@ -2,7 +2,7 @@
 # Open the Web Workflow's WebSocket REPL page in your default browser.
 #
 # Usage: ./scripts/open_serial.sh [host]
-#        host defaults to pico.local, or $PICO_HOST if set.
+#        host defaults to pico.local, or $PICO_HOST if set; pass the IP.
 
 set -euo pipefail
 

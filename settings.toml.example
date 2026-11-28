@@ -1,12 +1,22 @@
 # Copy to settings.toml on the CIRCUITPY drive and fill in real values.
 # settings.toml is gitignored — NEVER commit your real secrets.
 #
-# After editing settings.toml you must HARD-RESET the Pico (power-cycle);
+# After editing settings.toml you must HARD-RESET the board (power-cycle);
 # soft reload silently ignores changes.
 
-# --- Wi-Fi (used by the built-in Adafruit Web Workflow) ---
+# --- Wi-Fi ---
+# Either CIRCUITPY_WIFI_* (development: the firmware connects at every boot
+# — including every deep-sleep wake — and starts the Web Workflow), or
+# LORA_WIFI_* (production: half the charge per wake; code.py connects for
+# the power-on window, which has no Web Workflow). In deep_sleep with
+# LORA_WIFI_*, a maintenance downlink makes the board rename LORA_WIFI_* to
+# CIRCUITPY_WIFI_* for the window (Web Workflow up) and back afterwards; it
+# adds LORA_WEB_ON = "1" meanwhile — don't set that key by hand. Needs
+# CIRCUITPY_WEB_API_PASSWORD. See README, Web Workflow on demand.
 CIRCUITPY_WIFI_SSID = "your-wifi-ssid"
 CIRCUITPY_WIFI_PASSWORD = "your-wifi-password"
+# LORA_WIFI_SSID = "your-wifi-ssid"
+# LORA_WIFI_PASSWORD = "your-wifi-password"
 
 # --- Web Workflow editor (HTTP Basic Auth) ---
 # Pick a strong password. This protects file uploads over HTTP, so LAN-only.
@@ -23,10 +33,37 @@ LORA_JOINEUI = "0000000000000000"
 # this file. AT+KEY=APPKEY,"<this-value>" is sent to the LoRa-E5 at boot.
 LORA_APPKEY = "00112233445566778899AABBCCDDEEFF"
 
-# --- Power (see code.py docstring) ---
+# --- Power (see README, Power consumption) ---
 # always_on   = Wi-Fi + Web Workflow always up (default)
-# wifi_window = Wi-Fi up 10 min after power-on, then off until next power-cycle
-# deep_sleep  = as wifi_window, then the Pico deep-sleeps between uplinks
-#               (needs the `alarm` module; CircuitPython 10.3.2 for the
-#               Pico 2 W has none, so it behaves like wifi_window there)
+# wifi_window = Wi-Fi up 10 min after power-on and during maintenance
+#               windows (TTN downlink on FPort 10), otherwise off
+# deep_sleep  = as wifi_window, and the board deep-sleeps between uplinks
+#               (needs the `alarm` module: yes on the ESP32-S3; CircuitPython
+#               10.3.2 for the Pico 2 W has none, so it behaves like
+#               wifi_window there)
 LORA_POWER_MODE = "always_on"
+
+# deep_sleep only: how fast the board's sleep clock runs, in ppm. The
+# ESP32-S3 times deep sleep with its internal RC oscillator, not the crystal;
+# on the XIAO ESP32-S3 Plus (2026-11-25) a "300 s" sleep took 296.2 s, i.e.
+# the clock was ~12900 ppm fast (24 h, 2026-11-26: 299.96 s mean with 12760).
+# Measure the mean uplink interval T over many hours of deep sleep with
+# tools/uplink_report.py --ppm <current value>, which prints the new value:
+# ppm = period * (1 + current/1e6) / T - 1, times 1e6 (current = 0 if unset).
+# The value depends on the Wi-Fi setup (the firmware's Wi-Fi join makes
+# every wake longer), so there is one key per setup and the board picks:
+#   _DEV  - CIRCUITPY_WIFI_SSID set (firmware joins Wi-Fi at every wake)
+#   _PROD - LORA_WIFI_* only (no Wi-Fi at wake)
+# A plain LORA_SLEEP_CLOCK_PPM is the fallback for whichever key is missing.
+# The boot banner names the key in use. Measure each in its own setup.
+# LORA_SLEEP_CLOCK_PPM_DEV = "12910"
+# LORA_SLEEP_CLOCK_PPM_PROD = "7560"
+
+# --- Board overrides (optional; defaults per board in src/board_hw.py) ---
+# Pins are microcontroller.pin names. XIAO ESP32-S3: UART GPIO1/GPIO2,
+# battery sense GPIO4 through a 1:2 divider.
+# LORA_UART_TX = "GPIO1"
+# LORA_UART_RX = "GPIO2"
+# LORA_BATTERY_PIN = "GPIO4"      # "" = no battery channel
+# LORA_BATTERY_DIVIDER = "2.0"    # V_battery / V_pin; calibrate: voltmeter V
+#                                 # / the pin voltage (2.032 on the first board)

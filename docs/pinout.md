@@ -1,99 +1,124 @@
 # Pinout, power & UART defaults
 
-## Power topology
+Hardware: **Seeed XIAO ESP32-S3 Plus** + **Seeed Wio-E5 mini** (LoRa-E5 mini),
+on a single-cell LiPo. The original Raspberry Pi Pico 2 W wiring is kept at the
+end ([Legacy](#legacy-raspberry-pi-pico-2-w)); the code still supports it.
 
-One USB cable, plugged into the **Pico 2W**. The Pico passes the raw 5 V USB
-rail out on `VBUS` to the LoRa-E5 mini, and each board runs its own regulator
-for its own 3.3 V demand.
+Pin choices live in `src/board_hw.py` and can be overridden in `settings.toml`
+(`LORA_UART_TX`, `LORA_UART_RX`, `LORA_BATTERY_PIN`, `LORA_BATTERY_DIVIDER`).
 
-```
-   USB 5 V ──► Pico 2W ──► onboard buck-boost ──► Pico 3.3 V logic
-                  │
-                  └── VBUS (pin 40) ──► LoRa-E5 mini ──► onboard LDO ──► E5 3.3 V
-```
-
-This keeps the E5's transmit current (~110 mA at +22 dBm) off the Pico's
-regulator, which previously had to supply it through `3V3(OUT)`.
-
-### Why the cable goes into the Pico, not the E5
-
-- **The E5's USB-C shares this UART.** The STM32WLE5 has no native USB, so the
-  mini board's USB-C runs through a USB-to-UART bridge wired to the same module
-  UART pins broken out on the header. Powering that port puts a second driver on
-  the E5's RX line, competing with `GP0`.
-- **The Pico's USB is the recovery path.** BOOTSEL reflashing and safe mode both
-  need it — and since `boot.py` calls `storage.disable_usb_drive()`, safe mode is
-  the only way to get the `CIRCUITPY` drive back.
-
-**Never plug both USB ports at once.** With `VBUS` tied to the E5's regulator
-input, a second cable ties two host 5 V rails together and energises the bridge
-chip on your UART.
-
-## Pico 2W ↔ LoRa-E5 mini
+## Schematic
 
 ```
-   Pico 2W                                   LoRa-E5 mini
-   ────────                                  ────────────
-   pin 40  VBUS (5 V from USB) ───────────►  5V / VIN   (regulator INPUT)
-   pin 38  GND                 ───────────►  GND
-   pin 1   GP0 (UART0 TX)      ───────────►  RX
-   pin 2   GP1 (UART0 RX)      ◄───────────  TX
+                         XIAO ESP32-S3 Plus
+                      ┌──────────────────────┐
+   LiPo 1S (+) ──────►│ BAT+  (back pad)     │
+   LiPo 1S (−) ──────►│ BAT−  (back pad)     │      Wio-E5 mini (LoRa-E5 mini)
+                      │                      │      ┌────────────────────────┐
+                      │ 3V3 ●────────────────┼──┬───┼─● 3V3  (module rail,    │
+                      │                      │  │   │        NOT 5V / VIN)   │
+                      │                      │ ═╪═ C1 100 µF + C2 100 nF      │
+                      │                      │  │   │                        │
+                      │ GND ●────────────────┼──┴───┼─● GND                  │
+                      │                      │      │                        │
+                      │ D0 / GPIO1  (TX) ●───┼──┬───┼─► RX                   │
+                      │                      │ [R1] │                        │
+                      │                      │  └─ 3V3  (R1 = 100 kΩ pull-up) │
+                      │ D1 / GPIO2  (RX) ●◄──┼──────┼── TX                   │
+                      │                      │      └────────────────────────┘
+                      │ D3 / GPIO4  (ADC) ●──┼──┐
+                      └──────────────────────┘  │   Battery sense (1:2)
+                                                │
+              BAT+ ──[R2 1 MΩ]──────────────────┼──[R3 1 MΩ]── GND
+                                                │
+                                               ═╪═ C3 100 nF to GND
 ```
 
-| Pico 2W | Physical pin | → | LoRa-E5 mini |
-|---|---|---|---|
-| `VBUS` | 40 | → | `5V` / `VIN` (regulator input) |
-| `GND` | 38 | → | `GND` |
-| `GP0` (UART0 TX) | 1 | → | `RX` |
-| `GP1` (UART0 RX) | 2 | ← | `TX` |
+| XIAO ESP32-S3 Plus | GPIO | → | Wio-E5 mini / part | Why |
+|---|---|---|---|---|
+| `3V3` | — | → | `3V3` (module rail) | On battery the XIAO has no 5 V (wiki: "no voltage on the 5V pin"). |
+| `GND` | — | → | `GND` | One ground wire is enough. |
+| `D0` | GPIO1 | → | `RX` | UART TX to the E5. |
+| `D1` | GPIO2 | ← | `TX` | UART RX from the E5. |
+| `D3` | GPIO4 | ← | battery divider midpoint | ADC1 channel; ADC2 is unusable while Wi-Fi runs. |
+| `BAT+` / `BAT−` pads | — | ← | LiPo cell | Charged by the XIAO when USB-C is plugged. |
 
-Cross TX↔RX. Both sides are 3.3 V logic — **no level shifter required**, and
-that stays true regardless of which rail feeds the E5's regulator. The E5 has no
-EN pin to drive; UART is live at reset.
+Parts: R1 100 kΩ, R2 and R3 1 MΩ, C1 100 µF (≥ 6.3 V), C2 and C3 100 nF.
 
-Only one ground wire is needed; all Pico `GND` pins are common. Pin 38 is chosen
-because it sits next to `VBUS`, so power is one adjacent pair and the UART is
-another (pins 1/2).
+### Why these pins
 
-> ### Verify the E5 supply pin before applying 5 V
+- **Not D6/D7 (GPIO43/44), the "TX/RX" on the silkscreen.** GPIO43 is UART0
+  TX, where the ESP32-S3 ROM prints its boot log at 115200 baud on *every*
+  reset — including each deep-sleep wake, i.e. every 5 minutes. On D0/D1 the
+  E5 never sees that.
+- **D0/D1 (GPIO1/2) are RTC-domain GPIOs, not strapping pins** (the strapping
+  pins are GPIO0, 3, 45, 46 — leave D2 = GPIO3 alone).
+- **R1 pull-up on the E5's RX.** During deep sleep the ESP32's GPIO1 is no
+  longer driven. A floating RX line can look like a start bit to the E5 and
+  wake it from `AT+LOWPOWER` at random. 100 kΩ to 3V3 holds it at the UART
+  idle level (high); the 3V3 rail stays on in deep sleep.
+- **Battery divider on D3, not the Plus's `ADC_BAT` (GPIO10).** The Plus wiki
+  lists `ADC_BAT` on GPIO10, but the same wiki also says there is no battery
+  GPIO, and a Seeed forum thread found no on-board divider. **Checked
+  2026-11-28: GPIO10 floats** (raw ADC 198…59875 over 64 reads with a LiPo
+  connected), so there is no on-board divider and D3 it is. 2 × 1 MΩ draws
+  ~2 µA from the cell; C3 gives the ADC a low-impedance source for the
+  sample. Calibrate the ratio once against a voltmeter: on this board
+  3.715 V read as 1.828 V at GPIO4, so `LORA_BATTERY_DIVIDER = "2.032"`
+  instead of the nominal 2.0 (which read 1.6 % low).
+
+## Powering the E5 from 3.3 V
+
+The Wio-E5 mini wiki rates the board's supply input at **3.7–5 V** — that is
+the input of its own regulator (the `5V`/`VIN` header pin and the USB-C). A
+LiPo falls below 3.7 V long before it is empty, and the XIAO has no 5 V on
+battery, so we feed the **module's 3.3 V rail directly** from the XIAO's 3V3
+and bypass the E5 board's regulator. The STM32WLE5 itself runs from 3.3 V;
+the original Pico build powered it the same way before it moved to 5 V.
+
+> ### Identify the E5's 3.3 V pin before wiring
 >
-> The LoRa-E5 mini breaks out both a regulator input **and** the module's 3.3 V
-> rail. Feeding 5 V into the 3.3 V pin puts 5 V directly on the STM32WLE5's
-> supply and destroys it. The exact silkscreen label varies, so measure rather
-> than trusting a label:
+> The Wio-E5 mini breaks out both its regulator input and its 3.3 V rail, and
+> the wiki does not list the header labels. Measure instead of trusting a
+> silkscreen guess:
 >
-> 1. Power the E5 alone from its own USB-C.
-> 2. Meter between `GND` and the candidate pin.
->    - **~5 V** → regulator input. Wire this to `VBUS`.
->    - **~3.3 V** → downstream of the LDO. **Do not put 5 V here.**
-> 3. If only the 3.3 V rail is exposed, revert to the old arrangement: feed it
->    from the Pico's `3V3(OUT)` (pin 36) and leave `VBUS` unconnected.
+> 1. Power the E5 alone from its own USB-C (nothing else connected).
+> 2. Meter between `GND` and each candidate supply pin.
+>    - **~5 V** → regulator input. **Leave it unconnected.**
+>    - **~3.3 V** → the module rail. This one goes to the XIAO's `3V3`.
+> 3. Unplug the E5's USB-C before connecting it to the XIAO, and never plug
+>    both USB ports while the boards are wired: the E5's USB-C drives the same
+>    UART lines through its USB-to-UART bridge.
 
-## Pico 2W — power pins
+C1/C2 sit at the E5's 3V3 pin: the radio draws its transmit burst from the
+XIAO's regulator through the jumper wires. The Seeed wiki says the XIAO's 3V3
+pin can supply up to 700 mA (a generic statement for the series, not checked
+for the Plus).
 
-| Pin | Name | Notes |
-|---|---|---|
-| 40 | `VBUS` | Raw USB 5 V. Present only while USB is connected. Used here to feed the E5. |
-| 39 | `VSYS` | Main system input, 1.8–5.5 V. Fed from `VBUS` through an onboard Schottky. |
-| 36 | `3V3(OUT)` | Output of the Pico's regulator. **No longer used for the E5.** |
-| 37 | `3V3_EN` | Pull low to disable the Pico's regulator. |
-| 3, 8, 13, 18, 23, 28, 33, 38 | `GND` | All common. |
+Fallback if the 3.3 V rail can't be identified: feed `BAT+` to the E5's
+`5V`/`VIN` pin instead. That keeps the E5's regulator in the path and works
+while the cell is above ~3.7 V, but the E5 may brown out as the battery
+drains — the uplinks stop before the XIAO does.
 
-If you later want battery operation, power the pair through `VSYS` (pin 39)
-instead — the Schottky stops it back-feeding the USB connector. Do **not** drive
-5 V into `VBUS` from an external supply; that pushes current back at the USB
-port.
-
-### Current budget
+## Current budget (estimates, not measured)
 
 | Load | Draw |
 |---|---|
-| LoRa-E5, +22 dBm TX | ~110 mA (brief) |
-| LoRa-E5, RX / idle | ~6 mA |
-| Pico 2W, Wi-Fi associated | ~50 mA, higher on bursts |
-| **Peak total** | **~200 mA** — inside a 500 mA USB 2.0 port |
+| ESP32-S3 deep sleep (XIAO ESP32-S3 Plus wiki, 3.8 V) | 33.5 µA |
+| Wio-E5 module in `AT+LOWPOWER` | µA range (module "as low as 2.1 µA") |
+| Battery divider R2+R3 | ~2 µA |
+| ESP32-S3 awake, Wi-Fi off | tens of mA |
+| ESP32-S3 with Wi-Fi, peaks | ~300–500 mA (brief) |
+| E5 transmit burst | 26 mA at 14 dBm, the EU868 maximum (module datasheet V1.1; 111–118 mA is the 915/470 MHz part at 22 dBm) |
+| Wio-E5 module supply range | 1.8–3.6 V recommended, 3.9 V absolute max (datasheet V1.1, tables 2–3) |
 
-## LoRa-E5 mini — UART defaults (AT command mode)
+Measured on USB power (2026-11-24): see
+[the bring-up log](bringup-esp32s3.md#current-measurements-2026-11-24-usb-power-no-battery).
+
+Measure on the battery lead with USB-C **unplugged**: while USB is connected
+to a computer, CircuitPython only simulates deep sleep.
+
+## Wio-E5 mini — UART defaults (AT command mode)
 
 | Parameter | Value |
 |---|---|
@@ -103,21 +128,47 @@ port.
 | Stop bits | 1 |
 | Flow control | None |
 
-These are the factory defaults out of the box; the bootloader at 115200
-only applies when the BOOT pin is held LOW at reset — not our case.
+These are the factory defaults. The bootloader at 115200 only runs when the
+BOOT button (PB13) is held at reset — not our case. Both boards are 3.3 V
+logic: **no level shifter**. The E5 has no enable pin; its UART is live at
+power-up.
 
-## Pico 2W — UART0 pin map
+## XIAO ESP32-S3 Plus — pin map (Seeed wiki)
 
-| GP# | Physical pin | Function |
+| Pin | GPIO | Notes |
 |---|---|---|
-| GP0 | 1 | UART0 TX |
-| GP1 | 2 | UART0 RX |
-| GP2 | 4 | UART0 CTS (unused) |
-| GP3 | 5 | UART0 RTS (unused) |
+| D0 | GPIO1 | **E5 UART TX** |
+| D1 | GPIO2 | **E5 UART RX** |
+| D2 | GPIO3 | strapping pin (JTAG source) — avoid |
+| D3 | GPIO4 | **battery sense** (ADC1) |
+| D4 / D5 | GPIO5 / GPIO6 | I²C SDA / SCL — free for an ambient sensor |
+| D6 / D7 | GPIO43 / GPIO44 | UART0 TX/RX — ROM boot log, avoid for the E5 |
+| D8 / D9 / D10 | GPIO7 / 8 / 9 | SPI |
+| D11–D15 | GPIO38–42 | Plus only; GPIO39–42 are also JTAG |
+| D16 | GPIO10 | Plus only; listed as `ADC_BAT` (unverified) |
+| D17 / D18 / D19 | GPIO13 / 12 / 11 | Plus only |
+| — | GPIO21 | user LED |
+| BOOT button | GPIO0 | strapping pin |
 
-We use `busio.UART(board.GP0, board.GP1, baudrate=9600)` in `src/lora_e5.py`.
+CircuitPython 10.3.2 runs the `seeed_xiao_esp32_s3_sense` build on the Plus.
+The Plus-only `board.D11`–`D19` names were added after 10.3.2 (PR #10701), so
+the code uses `microcontroller.pin.GPIO*` names throughout.
 
-## Optional — exposing a status LED
+## Legacy: Raspberry Pi Pico 2 W
 
-If you want a heartbeat LED, GP25 is the on-board LED on the Pico W / 2W.
-Not wired into this project today; reserved for future use.
+The first version of this node ran on a Pico 2 W, which CircuitPython 10.3.2
+supports without an `alarm` module (no deep sleep, ~30 mA measured with Wi-Fi
+off). `src/board_hw.py` still selects these pins when it sees
+`raspberry_pi_pico2_w`:
+
+| Pico 2 W pin | Physical | → | LoRa-E5 mini |
+|---|---|---|---|
+| `VBUS` (5 V from USB) | 40 | → | `5V` / `VIN` (regulator input) |
+| `GND` | 38 | → | `GND` |
+| `GP0` (UART0 TX) | 1 | → | `RX` |
+| `GP1` (UART0 RX) | 2 | ← | `TX` |
+
+There, the E5 was fed from the Pico's USB 5 V through its own regulator.
+`VBUS` only carries 5 V while USB is plugged in; on battery, power both boards
+through the Pico's `VSYS` (pin 39) and feed the E5's 3.3 V rail from
+`3V3(OUT)` (pin 36), as above.
