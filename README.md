@@ -36,6 +36,16 @@ window so the Web Workflow comes up, and switches back afterwards
 - 100 kΩ (UART pull-up), 2 × 1 MΩ (battery divider), 100 µF + 2 × 100 nF
 - 4 jumper wires
 
+<p>
+  <img src="docs/board-overview.jpg" width="49%" alt="The node on a breadboard: Wio-E5 mini with its LoRa antenna, XIAO ESP32-S3 Plus with the FPC Wi-Fi antenna, a 1S LiPo on the battery pads, a USB-C power meter and power bank behind">
+  <img src="docs/board-wiring.jpg" width="49%" alt="Close-up of the wiring between the Wio-E5 mini and the XIAO ESP32-S3 Plus, with the battery divider resistors under the XIAO">
+</p>
+
+*The first node (2026-11-28): Wio-E5 mini (left, SMA LoRa antenna) and XIAO
+ESP32-S3 Plus (FPC Wi-Fi antenna) on a breadboard, 1S LiPo soldered to the
+XIAO's battery pads, divider and pull-up resistors under the XIAO. Behind it,
+the USB-C meter and power bank used for the current measurements.*
+
 ### Wiring
 
 | XIAO ESP32-S3 Plus | → | Wio-E5 mini / part |
@@ -468,6 +478,7 @@ docs/
   pinout.md          # wiring, schematic, power, LoRa-E5 UART defaults
   bringup-esp32s3.md # hardware bring-up checklist for the XIAO ESP32-S3
   power-cycle*.svg   # measured current over two deep-sleep cycles
+  board-*.jpg        # photos of the first node
 lib/                 # CircuitPython libraries — currently empty
 ```
 

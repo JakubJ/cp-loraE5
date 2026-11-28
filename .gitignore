@@ -38,3 +38,5 @@ build/
 
 # Power-meter logs (large; the chart and figures come from tools/power_report.py)
 docs/*.sqlite
+# Phone photos; the README uses the converted, metadata-free JPEGs
+docs/*.heic
